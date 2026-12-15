@@ -262,6 +262,58 @@ function send(res, code, body, headers = {}) {
   res.end(isObj ? JSON.stringify(body) : body);
 }
 
+/* ------------------------------------------------- Warteschlange (Hintergrund-Erkennung) */
+const JOBS_FILE = process.env.JOBS_FILE || path.join(path.dirname(DATA_FILE), 'jobs.json');
+let jobs = [];
+let working = false;
+function loadJobs() {
+  try { jobs = JSON.parse(fs.readFileSync(JOBS_FILE, 'utf8')); } catch (e) { jobs = []; }
+  if (!Array.isArray(jobs)) jobs = [];
+  for (const j of jobs) if (j.status === 'running') j.status = 'pending'; // nach Neustart weitermachen
+}
+let jobsSaving = Promise.resolve();
+function saveJobs() {
+  jobsSaving = jobsSaving.then(async () => {
+    await fsp.mkdir(path.dirname(JOBS_FILE), { recursive: true });
+    const tmp = JOBS_FILE + '.tmp';
+    await fsp.writeFile(tmp, JSON.stringify(jobs));
+    await fsp.rename(tmp, JOBS_FILE);
+  }).catch(e => console.error('Warteschlange speichern:', e.message));
+  return jobsSaving;
+}
+function lastValues(d) {
+  const out = {};
+  const sorted = [...d.readings].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.created || 0) - (b.created || 0)));
+  for (const r of sorted) out[r.meterId] = r.value;
+  return out;
+}
+async function runWorker() {
+  if (working) return;
+  working = true;
+  try {
+    for (;;) {
+      const j = jobs.find(x => x.status === 'pending');
+      if (!j) break;
+      j.status = 'running'; j.started = Date.now();
+      await saveJobs();
+      const t0 = Date.now();
+      try {
+        const d = await loadData();
+        const last = lastValues(d);
+        const meters = d.meters.map(m => ({ id: m.id, name: m.name, unit: m.unit, last: last[m.id] }));
+        const r = await recognize(j.image, meters);
+        j.readings = r.readings; j.engine = r.engine; j.status = 'done'; j.error = null;
+      } catch (e) {
+        j.status = 'error'; j.error = e.message;
+      }
+      j.finished = Date.now();
+      console.log(`[${new Date().toLocaleString('de-DE')}] Auftrag ${j.id}: ${j.status} (${j.engine || '-'}) in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+      await saveJobs();
+    }
+  } finally { working = false; }
+}
+const jobInfo = j => ({ id: j.id, date: j.date, status: j.status, created: j.created, engine: j.engine, error: j.error, count: Array.isArray(j.readings) ? j.readings.length : 0 });
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
@@ -280,7 +332,7 @@ const server = http.createServer(async (req, res) => {
       const o = await ollamaStatus();
       let tess = false;
       await new Promise(r => execFile('tesseract', ['--version'], err => { tess = !err; r(); }));
-      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess });
+      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true });
     }
     if (req.method === 'POST' && url.pathname === '/api/erkennen') {
       const p = JSON.parse(await readBody(req));
@@ -293,6 +345,27 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/sync') {
       const r = await applySync(JSON.parse(await readBody(req)));
       return send(res, 200, { ok: true, ...r });
+    }
+    if (url.pathname === '/api/jobs' && req.method === 'POST') {
+      const p = JSON.parse(await readBody(req));
+      if (typeof p.image !== 'string' || !p.image.startsWith('data:image/')) throw new Error('Kein Bild empfangen');
+      const date = /^\d{4}-\d\d-\d\d$/.test(p.date || '') ? p.date : new Date().toISOString().slice(0, 10);
+      const j = { id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), date, status: 'pending', created: Date.now(), image: p.image };
+      jobs.push(j);
+      await saveJobs();
+      runWorker();
+      return send(res, 200, { id: j.id, waiting: jobs.filter(x => x.status === 'pending' || x.status === 'running').length });
+    }
+    if (url.pathname === '/api/jobs' && req.method === 'GET') {
+      return send(res, 200, { jobs: jobs.map(jobInfo) });
+    }
+    const jm = url.pathname.match(/^\/api\/jobs\/([\w-]+)(\/retry)?$/);
+    if (jm) {
+      const j = jobs.find(x => x.id === jm[1]);
+      if (!j) return send(res, 404, { error: 'Auftrag nicht gefunden' });
+      if (req.method === 'GET' && !jm[2]) return send(res, 200, { ...jobInfo(j), image: j.image, readings: j.readings || [] });
+      if (req.method === 'DELETE' && !jm[2]) { jobs = jobs.filter(x => x !== j); await saveJobs(); return send(res, 200, { ok: true }); }
+      if (req.method === 'POST' && jm[2]) { j.status = 'pending'; j.error = null; await saveJobs(); runWorker(); return send(res, 200, { ok: true }); }
     }
     return send(res, 404, 'Nicht gefunden');
   } catch (e) {
@@ -309,10 +382,12 @@ try {
     console.log('Startdaten übernommen:', DATA_FILE);
   }
 } catch (e) { console.error('Startdaten konnten nicht kopiert werden:', e.message); }
+loadJobs();
 server.requestTimeout = 0; // lokale Modelle dürfen länger rechnen
 server.listen(PORT, '0.0.0.0', async () => {
   const st = await ollamaStatus();
   console.log(`Zählerstand-Server läuft auf Port ${PORT}`);
+  if (jobs.some(j => j.status === 'pending')) { console.log('Offene Aufträge in der Warteschlange: ' + jobs.filter(j => j.status === 'pending').length); runWorker(); }
   console.log(`Daten: ${DATA_FILE}`);
   console.log(`Erkennung: ${ENGINE} · Ollama ${st.running ? (st.modelInstalled ? 'bereit (' + st.model + ' @ ' + st.url + ')' : 'läuft, aber Modell ' + st.model + ' fehlt') : 'derzeit nicht erreichbar – Rückfall Tesseract'} · Adressen: ${OLLAMA_URLS.join(', ')}`);
 });
