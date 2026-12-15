@@ -79,6 +79,8 @@ details.det summary{cursor:pointer;font-weight:600;padding:4px 0}
 .mc{cursor:default}
 .ai{font-size:14px;padding:8px 10px;border-radius:10px;background:var(--bg);margin:8px 0}
 .tools{display:flex;gap:8px;flex-wrap:wrap}
+.jobbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 14px;background:var(--card);border-bottom:1px solid var(--line);font-size:14px}
+.jobbar[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -87,6 +89,7 @@ details.det summary{cursor:pointer;font-weight:600;padding:4px 0}
   <button class="btn sm" id="btnMeters">Zähler</button>
   <button class="btn sm" id="btnData">Daten</button>
 </header>
+<div class="jobbar" id="jobbar" hidden></div>
 <main id="main"></main>
 <button class="btn pri fab" id="fab">📷 Fotos hinzufügen</button>
 <input type="file" id="file" accept="image/*" multiple hidden>
@@ -356,6 +359,9 @@ $('#file').onchange=async e=>{
   const items=[];
   for(const f of files){const dt=await exifDateTime(f);items.push({file:f,dt:dt||isoFromMs(f.lastModified)+'T'+new Date(f.lastModified).toTimeString().slice(0,8)});}
   items.sort((a,b)=>a.dt<b.dt?-1:a.dt>b.dt?1:0);
+  if(localMode&&localInfo&&localInfo.queue&&confirm('OK = Fotos im Hintergrund erkennen lassen und später prüfen (empfohlen)\nAbbrechen = jetzt einzeln bearbeiten und warten')){
+    uploadJobs(items);return;
+  }
   queue=items.map(x=>({file:x.file,date:x.dt.slice(0,10),total:items.length}));
   nextInQueue();
 };
@@ -363,7 +369,7 @@ async function nextInQueue(){
   if(!queue.length){closeLayer();render();return;}
   const item=queue[0];
   if(item.synthetic){
-    form({photo:item.photo,date:item.date,meterId:item.meterId,value:item.value,note:item.note,recognized:true,progress:'Weiterer Zähler auf demselben Foto'});
+    form({photo:item.photo,date:item.date,meterId:item.meterId,value:item.value,note:item.note,recognized:true,aiMsg:item.aiMsg,jobId:item.jobId,lastOfJob:item.lastOfJob,progress:item.progress||'Weiterer Zähler auf demselben Foto'});
     return;
   }
   let dataUrl=null;
@@ -372,6 +378,60 @@ async function nextInQueue(){
   form({photo:dataUrl,date:item.date,progress:`Foto ${done} von ${item.total}`});
 }
 
+/* ---- Hintergrund-Erkennung auf dem Server: hochladen, später prüfen ---- */
+let jobsList=[],jobTimer=null,uploading=false;
+function renderJobBar(){
+  const bar=$('#jobbar');if(!bar||uploading)return;
+  const busy=jobsList.filter(j=>j.status==='pending'||j.status==='running').length;
+  const ready=jobsList.filter(j=>j.status==='done'||j.status==='error').length;
+  if(!busy&&!ready){bar.hidden=true;bar.innerHTML='';return;}
+  bar.hidden=false;
+  bar.innerHTML=(busy?`<span>⏳ ${busy} Foto${busy>1?'s werden':' wird'} erkannt …</span>`:'')+(ready?`<button class="btn sm pri" id="jbReview">📥 ${ready} zum Prüfen</button>`:'');
+  const b=$('#jbReview');if(b)b.onclick=reviewJobs;
+}
+async function pollJobs(){
+  if(!localMode||!localInfo||!localInfo.queue)return;
+  try{
+    const r=await fetch('api/jobs',{cache:'no-store'});if(!r.ok)return;
+    jobsList=(await r.json()).jobs||[];renderJobBar();
+  }catch(e){}
+}
+function aiMessage(f){
+  const m=f.meterId&&meterById(f.meterId);
+  let msg='🤖 Erkannt: '+(m?esc(m.name):'Zählernr. '+esc(f.serial||'?')+' (nicht zugeordnet – bitte Zähler wählen)')+(f.value!=null?', '+fmt(f.value,3)+(m?' '+esc(m.unit):''):' – kein Stand erkannt');
+  if(f.unsure)msg+=' · ⚠ unsicher, bitte mit dem Foto prüfen';
+  const lv=m&&lastValue(m.id);
+  if(lv&&f.value!=null&&f.value<lv.value)msg+=' · ⚠ niedriger als der letzte Stand ('+fmt(lv.value,3)+')';
+  return msg;
+}
+async function uploadJobs(items){
+  const bar=$('#jobbar');let ok=0;uploading=true;
+  for(let i=0;i<items.length;i++){
+    bar.hidden=false;bar.textContent=`⬆ Foto ${i+1} von ${items.length} wird hochgeladen …`;
+    try{
+      const img=await shrink(items[i].file,1400,.82);
+      const r=await fetch('api/jobs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:img,date:items[i].dt.slice(0,10)})});
+      if(!r.ok)throw new Error('Fehler '+r.status);ok++;
+    }catch(e){alert('Foto '+(i+1)+' konnte nicht hochgeladen werden: '+e.message);}
+  }
+  uploading=false;await pollJobs();renderJobBar();
+  if(ok)alert(ok+' Foto'+(ok>1?'s werden':' wird')+' im Hintergrund erkannt. Du kannst die App schließen. Später oben auf „zum Prüfen“ tippen.');
+}
+async function reviewJobs(){
+  await pollJobs();
+  const ready=jobsList.filter(j=>j.status==='done'||j.status==='error').sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:a.created-b.created);
+  if(!ready.length)return;
+  const items=[];
+  for(const j of ready){
+    let full;try{const r=await fetch('api/jobs/'+j.id,{cache:'no-store'});if(!r.ok)continue;full=await r.json();}catch(e){continue;}
+    const rs=full.status==='done'?(full.readings||[]):[];
+    const list=rs.filter(x=>x&&x.value!=null);
+    const arr=list.length?list:[{meterId:rs[0]&&rs[0].meterId,serial:rs[0]&&rs[0].serial,value:null,unsure:true,note:full.status==='error'?'Erkennung fehlgeschlagen: '+full.error:((rs[0]&&rs[0].note)||'nichts erkannt')}];
+    arr.forEach((x,i)=>items.push({synthetic:true,photo:full.image,date:full.date,meterId:x.meterId&&meterById(x.meterId)?x.meterId:null,value:x.value,note:x.unsure?'unsicher: '+(x.note||'Ziffern prüfen'):'',aiMsg:aiMessage(x),jobId:full.id,lastOfJob:i===arr.length-1}));
+  }
+  items.forEach((it,i)=>it.progress=`Prüfung ${i+1} von ${items.length}`);
+  queue=items;nextInQueue();
+}
 async function recognizeLocal(dataUrl){
   const ms=meters.map(m=>{const l=lastValue(m.id);return {id:m.id,name:m.name,unit:m.unit,last:l?l.value:undefined};});
   const r=await fetch('api/erkennen',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:dataUrl,meters:ms})});
@@ -421,7 +481,7 @@ function form(o){
   layer(`<h3>${edit?'Eintrag bearbeiten':'Zählerstand erfassen'}</h3>
     ${o.progress?`<div class="prog">${o.progress}</div>`:''}
     ${o.photo?`<img class="photo" id="fp" src="${o.photo}" alt="Zählerfoto">`:''}
-    ${!edit&&o.photo?`<div class="ai" id="fai">${o.recognized?'🤖 Automatisch erkannt – bitte prüfen.':(localMode||aiKey)?'⏳ Foto wird erkannt … (kann je nach Rechner bis zu ein, zwei Minuten dauern)':'💡 Tipp: Unter „Daten“ → „Automatische Erkennung“ einen API-Schlüssel eintragen, dann werden Zählernummer und Stand automatisch erkannt.'}</div>`:''}
+    ${!edit&&o.photo?`<div class="ai" id="fai">${o.recognized?(o.aiMsg||'🤖 Automatisch erkannt – bitte prüfen.'):(localMode||aiKey)?'⏳ Foto wird erkannt … (kann je nach Rechner bis zu ein, zwei Minuten dauern)':'💡 Tipp: Unter „Daten“ → „Automatische Erkennung“ einen API-Schlüssel eintragen, dann werden Zählernummer und Stand automatisch erkannt.'}</div>`:''}
     <label>Zähler</label><select id="fm">${opts}</select>
     <label>Zählerstand (wie auf dem Foto)</label><input type="text" id="fv" inputmode="decimal" placeholder="z. B. 12345,6" value="${o.value!=null?String(o.value).replace('.',','):''}" autocomplete="off">
     <label>Datum der Ablesung</label><input type="date" id="fd" value="${o.date||today()}">
@@ -430,6 +490,7 @@ function form(o){
     <div class="row2">
       <button class="btn pri" id="fs">${queue.length>1?'Speichern & weiter':'Speichern'}</button>
       ${edit?'<button class="btn danger" id="fdel">Löschen</button>':(queue.length?'<button class="btn" id="fskip">Überspringen</button>':'')}
+      ${o.jobId?'<button class="btn danger" id="fdrop">Foto verwerfen</button>':''}
       <button class="btn" id="fc">${queue.length||edit?'Abbrechen':'Schließen'}</button>
     </div>`);
   if(!edit&&o.photo&&!o.recognized&&(localMode||aiKey)){
@@ -458,6 +519,11 @@ function form(o){
   if(o.photo)$('#fp').onclick=()=>showPhoto(o.photo);
   $('#fc').onclick=()=>{queue=[];closeLayer();render();};
   if($('#fskip'))$('#fskip').onclick=()=>{queue.shift();nextInQueue();};
+  if($('#fdrop'))$('#fdrop').onclick=async()=>{
+    if(!confirm('Dieses Foto samt Erkennung verwerfen?'))return;
+    try{await fetch('api/jobs/'+o.jobId,{method:'DELETE'});}catch(e){}
+    queue=queue.filter(x=>x.jobId!==o.jobId);pollJobs();nextInQueue();
+  };
   if($('#fdel'))$('#fdel').onclick=async()=>{
     if(!confirm('Diesen Eintrag löschen?'))return;
     const r=readings.find(x=>x.id===edit);
@@ -482,6 +548,7 @@ function form(o){
     }
     await saveReadings();
     pushRemote({readings:[pushed],photos:pushPhotos||undefined});
+    if(o.jobId&&o.lastOfJob){try{await fetch('api/jobs/'+o.jobId,{method:'DELETE'});}catch(e){}pollJobs();}
     if(!edit&&queue.length){queue.shift();nextInQueue();}
     else{closeLayer();render();}
   };
@@ -632,7 +699,10 @@ async function markDeleted(ids){await kvSet('deleted',[...new Set([...(((await k
   }
   selMeter=meters[0].id;
   render();
-  if(localMode)document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!$('#layer').firstChild)syncRemote();});
+  if(localMode){
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){pollJobs();if(!$('#layer').firstChild)syncRemote();}});
+    pollJobs();setInterval(pollJobs,15000);
+  }
 })();
 </script>
 </body>
