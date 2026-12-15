@@ -309,6 +309,23 @@ function closeLayer(){$('#layer').innerHTML='';}
 $('#fab').onclick=()=>$('#file').click();
 /* ---------- Foto-Import mit automatischer Erkennung ---------- */
 let aiKey='',aiModel='claude-sonnet-5-5',formTok=0;
+/* Lokaler Server (zaehler-server auf dem NAS): erkennt Fotos kostenlos und speichert die Daten zentral */
+let localMode=false,localInfo=null;
+async function detectLocal(){
+  try{
+    const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),2500);
+    const r=await fetch('api/status',{cache:'no-store',signal:ctl.signal});clearTimeout(t);
+    if(!r.ok)return;
+    const j=await r.json();if(j&&j.ok){localMode=true;localInfo=j;}
+  }catch(e){}
+}
+async function pushRemote(p){
+  if(!localMode)return;
+  try{
+    const r=await fetch('api/sync',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(p)});
+    if(!r.ok)throw new Error('Fehler '+r.status);
+  }catch(e){alert('Hinweis: Die Änderung konnte nicht auf dem Server gespeichert werden ('+e.message+'). Sie liegt nur in diesem Browser.');}
+}
 async function exifDateTime(file){
   try{
     const v=new DataView(await file.slice(0,262144).arrayBuffer());
@@ -355,7 +372,15 @@ async function nextInQueue(){
   form({photo:dataUrl,date:item.date,progress:`Foto ${done} von ${item.total}`});
 }
 
+async function recognizeLocal(dataUrl){
+  const ms=meters.map(m=>{const l=lastValue(m.id);return {id:m.id,name:m.name,unit:m.unit,last:l?l.value:undefined};});
+  const r=await fetch('api/erkennen',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:dataUrl,meters:ms})});
+  let j=null;try{j=await r.json();}catch(e){}
+  if(!r.ok)throw new Error((j&&j.error)||('Fehler '+r.status));
+  return Array.isArray(j.readings)?j.readings:[];
+}
 async function recognize(dataUrl){
+  if(localMode)return recognizeLocal(dataUrl);
   const list=meters.map(m=>`- ${m.id}: ${m.name} (Einheit ${m.unit})`).join('\n');
   const prompt=`Das Foto zeigt einen oder zwei Zähler (Strom, Wärme, Wasser oder Gas). Lies die Zählernummer (Seriennummer) und den aktuellen Zählerstand ab und ordne sie einem dieser bekannten Zähler zu (die Seriennummer steht im Namen):
 ${list}
@@ -372,6 +397,14 @@ function lastValue(meterId){
   const l=series(meterId);return l.length?l[l.length-1]:null;
 }
 function aiDialog(){
+  if(localMode){
+    const o=localInfo.ollama||{};
+    const eng=o.running&&o.modelInstalled?'KI-Modell <b>'+esc(o.model)+'</b> auf '+esc(o.url||'dem Server'):(localInfo.tesseract?'nur einfache Texterkennung (Tesseract) – das KI-Modell ist gerade nicht erreichbar'+(o.running?' (Modell '+esc(o.model)+' fehlt)':' (läuft der PC?)'):'<b>keine Erkennung verfügbar</b>');
+    layer(`<h3>🤖 Automatische Erkennung</h3>
+      <div class="mut" style="font-size:14px;margin-bottom:8px">Verbunden mit deinem Server im Heimnetz. Die Fotos verlassen dein Netzwerk nicht, es entstehen keine Kosten und du brauchst keinen Schlüssel.<br><br>Aktuell: ${eng}.<br><br>Lokale Erkennung kann sich verlesen – Ergebnisse bitte immer mit dem Foto prüfen.</div>
+      <div class="row2"><button class="btn" id="aiclose">Schließen</button></div>`);
+    $('#aiclose').onclick=closeLayer;return;
+  }
   layer(`<h3>🤖 Automatische Erkennung</h3>
     <div class="mut" style="font-size:14px;margin-bottom:8px">Beim Foto-Import liest Claude die Zählernummer und den Stand vom Foto ab und füllt das Formular vor. Du prüfst und speicherst. Dafür brauchst du einen API-Schlüssel von console.anthropic.com. Kosten: wenige Cent pro Foto, am besten ein kleines Monatslimit setzen. Das Foto wird zur Erkennung an Anthropic gesendet. Der Schlüssel bleibt nur in diesem Browser.</div>
     <label>API-Schlüssel</label><input type="password" id="aik" value="${esc(aiKey)}" placeholder="sk-ant-…" autocomplete="off">
@@ -388,7 +421,7 @@ function form(o){
   layer(`<h3>${edit?'Eintrag bearbeiten':'Zählerstand erfassen'}</h3>
     ${o.progress?`<div class="prog">${o.progress}</div>`:''}
     ${o.photo?`<img class="photo" id="fp" src="${o.photo}" alt="Zählerfoto">`:''}
-    ${!edit&&o.photo?`<div class="ai" id="fai">${o.recognized?'🤖 Automatisch erkannt – bitte prüfen.':aiKey?'⏳ Foto wird erkannt …':'💡 Tipp: Unter „Daten“ → „Automatische Erkennung“ einen API-Schlüssel eintragen, dann werden Zählernummer und Stand automatisch erkannt.'}</div>`:''}
+    ${!edit&&o.photo?`<div class="ai" id="fai">${o.recognized?'🤖 Automatisch erkannt – bitte prüfen.':(localMode||aiKey)?'⏳ Foto wird erkannt … (kann je nach Rechner bis zu ein, zwei Minuten dauern)':'💡 Tipp: Unter „Daten“ → „Automatische Erkennung“ einen API-Schlüssel eintragen, dann werden Zählernummer und Stand automatisch erkannt.'}</div>`:''}
     <label>Zähler</label><select id="fm">${opts}</select>
     <label>Zählerstand (wie auf dem Foto)</label><input type="text" id="fv" inputmode="decimal" placeholder="z. B. 12345,6" value="${o.value!=null?String(o.value).replace('.',','):''}" autocomplete="off">
     <label>Datum der Ablesung</label><input type="date" id="fd" value="${o.date||today()}">
@@ -399,7 +432,7 @@ function form(o){
       ${edit?'<button class="btn danger" id="fdel">Löschen</button>':(queue.length?'<button class="btn" id="fskip">Überspringen</button>':'')}
       <button class="btn" id="fc">${queue.length||edit?'Abbrechen':'Schließen'}</button>
     </div>`);
-  if(!edit&&o.photo&&!o.recognized&&aiKey){
+  if(!edit&&o.photo&&!o.recognized&&(localMode||aiKey)){
     recognize(o.photo).then(res=>{
       if(tok!==formTok||!$('#fai'))return;
       const ai=$('#fai'),list=res.filter(x=>x&&x.value!=null);
@@ -431,21 +464,24 @@ function form(o){
     readings=readings.filter(x=>x.id!==edit);
     await markDeleted([edit]);
     if(r&&r.photoId){await kvDel('p_'+r.photoId);delete photoCache[r.photoId];}
-    await saveReadings();closeLayer();render();
+    await saveReadings();pushRemote({deleted:[edit]});closeLayer();render();
   };
   $('#fs').onclick=async()=>{
     const val=parseNum($('#fv').value);
     if(val==null){alert('Bitte einen Zählerstand eingeben.');return;}
     const rec={meterId:$('#fm').value,date:$('#fd').value||today(),value:val,note:$('#fn').value.trim(),reset:$('#fr').checked};
     lastMeterUsed=rec.meterId;selMeter=rec.meterId;selCat=catOf(meterById(rec.meterId));selOne=null;
+    let pushed=null,pushPhotos=null;
     if(edit){
-      const r=readings.find(x=>x.id===edit);Object.assign(r,rec);
+      const r=readings.find(x=>x.id===edit);Object.assign(r,rec);pushed=r;
     }else{
       rec.id=uid();rec.created=Date.now();
       if(o.photo){rec.photoId=uid();await kvSet('p_'+rec.photoId,o.photo);photoCache[rec.photoId]=o.photo;}
-      readings.push(rec);
+      readings.push(rec);pushed=rec;
+      if(rec.photoId)pushPhotos={[rec.photoId]:o.photo};
     }
     await saveReadings();
+    pushRemote({readings:[pushed],photos:pushPhotos||undefined});
     if(!edit&&queue.length){queue.shift();nextInQueue();}
     else{closeLayer();render();}
   };
@@ -473,34 +509,35 @@ function meterDialog(){
   $('#nclose').onclick=()=>{closeLayer();render();};
   $('#nadd').onclick=async()=>{
     const n=$('#nm').value.trim(),u=$('#nu').value.trim()||'kWh';if(!n)return;
-    meters.push({id:uid(),name:n,unit:u});await saveMeters();meterDialog();
+    const nm={id:uid(),name:n,unit:u};meters.push(nm);await saveMeters();pushRemote({meters:[nm]});meterDialog();
   };
   document.querySelectorAll('[data-ren]').forEach(b=>b.onclick=async()=>{
     const m=meterById(b.dataset.ren);
     const n=prompt('Name',m.name);if(n===null)return;
     const u=prompt('Einheit',m.unit);if(u===null)return;
-    m.name=n.trim()||m.name;m.unit=u.trim()||m.unit;await saveMeters();meterDialog();
+    m.name=n.trim()||m.name;m.unit=u.trim()||m.unit;await saveMeters();pushRemote({meters:[m]});meterDialog();
   });
   document.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
     const m=meterById(b.dataset.del);
     const cnt=readings.filter(r=>r.meterId===m.id).length;
     if(!confirm(`„${m.name}“ löschen${cnt?` inkl. ${cnt} Einträgen und Fotos`:''}?`))return;
     for(const r of readings.filter(r=>r.meterId===m.id)){if(r.photoId)await kvDel('p_'+r.photoId);}
-    await markDeleted([m.id,...readings.filter(r=>r.meterId===m.id).map(r=>r.id)]);
+    const goneIds=[m.id,...readings.filter(r=>r.meterId===m.id).map(r=>r.id)];
+    await markDeleted(goneIds);
     readings=readings.filter(r=>r.meterId!==m.id);meters=meters.filter(x=>x.id!==m.id);
-    await saveMeters();await saveReadings();meterDialog();
+    await saveMeters();await saveReadings();pushRemote({deleted:goneIds});meterDialog();
   });
 }
 
 /* ---------- Daten: Export / Backup ---------- */
 $('#btnData').onclick=()=>{
   layer(`<h3>Daten</h3><div class="tools" style="flex-direction:column">
-    <button class="btn" id="xai">🤖 Automatische Erkennung (API-Schlüssel)</button>
+    <button class="btn" id="xai">🤖 Automatische Erkennung</button>
     <button class="btn" id="xcsv">📄 Tabelle als CSV (Excel) exportieren</button>
     <button class="btn" id="xjson">💾 Komplett-Backup inkl. Fotos (JSON)</button>
     <button class="btn" id="ijson">📥 Backup einspielen (ersetzt alles)</button>
     <button class="btn" id="xclose">Schließen</button></div>
-    <div class="mut" style="font-size:13px;margin-top:10px">Alle Daten liegen nur in diesem Browser. Ein Backup ab und zu ist sinnvoll.</div>`);
+    <div class="mut" style="font-size:13px;margin-top:10px">${localMode?'Die Daten liegen zentral auf deinem NAS und sind auf allen Geräten gleich. Ein Backup ab und zu ist trotzdem sinnvoll.':'Alle Daten liegen nur in diesem Browser. Ein Backup ab und zu ist sinnvoll.'}</div>`);
   $('#xclose').onclick=closeLayer;
   $('#xai').onclick=aiDialog;
   $('#xcsv').onclick=exportCSV;
@@ -558,13 +595,24 @@ async function syncRemote(){
     if(!Array.isArray(d.meters)||!Array.isArray(d.readings))return;
     const del=new Set((await kvGet('deleted'))||[]);
     meters=meters||[];let changed=false;
+    if(d.serverSide){ /* zentraler Server: seine Löschungen und Änderungen gelten auch hier */
+      const sdel=new Set(d.deleted||[]);
+      for(const id of sdel)del.add(id);
+      await kvSet('deleted',[...del]);
+      const n0=readings.length+meters.length;
+      readings=readings.filter(r=>!sdel.has(r.id)&&!sdel.has(r.meterId));
+      meters=meters.filter(m=>!sdel.has(m.id));
+      if(readings.length+meters.length!==n0)changed=true;
+      for(const m of d.meters){const l=meters.find(x=>x.id===m.id);if(l&&(l.name!==m.name||l.unit!==m.unit)){l.name=m.name;l.unit=m.unit;changed=true;}}
+      for(const x of d.readings){const i=readings.findIndex(y=>y.id===x.id);if(i>=0&&JSON.stringify(readings[i])!==JSON.stringify(x)){readings[i]=x;changed=true;}}
+    }
     for(const m of d.meters)if(!del.has(m.id)&&!meters.some(x=>x.id===m.id)){meters.push(m);changed=true;}
     for(const x of d.readings){
       if(del.has(x.id)||del.has(x.meterId)||readings.some(y=>y.id===x.id))continue;
       readings.push(x);changed=true;
       if(x.photoId&&d.photos&&d.photos[x.photoId])await kvSet('p_'+x.photoId,d.photos[x.photoId]);
     }
-    if(changed){await saveMeters();await saveReadings();}
+    if(changed){await saveMeters();await saveReadings();if(typeof render==='function'&&meters.length)render();}
     const e=r.headers.get('ETag');if(e)await kvSet('daten_etag',e);
   }catch(e){}
 }
@@ -576,6 +624,7 @@ async function markDeleted(ids){await kvSet('deleted',[...new Set([...(((await k
   meters=(await kvGet('meters'))||null;
   readings=(await kvGet('readings'))||[];
   aiKey=(await kvGet('aikey'))||'';aiModel=(await kvGet('aimodel'))||'claude-sonnet-5-5';
+  await detectLocal();
   await syncRemote();
   if(!meters){
     meters=[{id:uid(),name:'Strom',unit:'kWh'},{id:uid(),name:'Gas',unit:'m³'},{id:uid(),name:'Wasser',unit:'m³'}];
@@ -583,6 +632,7 @@ async function markDeleted(ids){await kvSet('deleted',[...new Set([...(((await k
   }
   selMeter=meters[0].id;
   render();
+  if(localMode)document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!$('#layer').firstChild)syncRemote();});
 })();
 </script>
 </body>
