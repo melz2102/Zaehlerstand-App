@@ -249,10 +249,102 @@ async function recognizeTesseract(b64, meters) {
   }
 }
 
-async function recognize(image, meters) {
+
+/* ------------------------------------------------------------------ Schnelle Erkennung: RapidOCR + Plausibilität */
+// OCR_URL zeigt auf den kleinen OCR-Dienst (Container "ocr"). Er liefert die Textzeilen eines Fotos in 1–5 s.
+// Aus den Zahlen wird der Wert gewählt, der zu den vorhandenen Ablesungen passt (zwischen vorigem und nächstem Stand bzw.
+// im üblichen Verbrauch). Passt keiner eindeutig, entscheidet wie bisher das große Modell.
+const OCR_URL = (process.env.OCR_URL || '').replace(/\/+$/, '');
+async function ocrLines(b64) {
+  const r = await fetch(OCR_URL + '/ocr', { method: 'POST', body: Buffer.from(b64, 'base64'), headers: { 'content-type': 'application/octet-stream' }, signal: AbortSignal.timeout(120000) });
+  if (!r.ok) throw new Error('OCR-Dienst antwortet mit ' + r.status);
+  return (await r.json()).lines || [];
+}
+const decimalsOf = v => { const t = String(v); return t.includes('.') ? t.split('.')[1].length : 0; };
+// Zahlenkandidaten aus den Textzeilen (auch zwei aufeinanderfolgende Ziffernblöcke zusammen, z. B. schwarze + rote Rollen)
+function numberTokens(lines, sv) {
+  const toks = [];
+  const blocks = [];
+  for (const l of lines) {
+    const t = String(l.text).replace(/(?<=\d)[Oo](?=\d|\b)/g, '0').replace(/(?<=\b|\d)[Oo](?=\d)/g, '0');
+    const groups = t.match(/\d+(?:[ .,]\d+)*/g) || [];
+    for (const g of groups) {
+      const digits = g.replace(/\D/g, '');
+      if (digits.length < 3) { blocks.push(null); continue; }
+      if (sv && sv.length >= 6 && (digits.includes(sv) || sv.includes(digits) && digits.length >= 6)) { blocks.push(null); continue; }
+      toks.push({ digits, sep: /[.,]/.test(g) ? g : null });
+      blocks.push(digits);
+    }
+  }
+  for (let i = 0; i + 1 < blocks.length; i++) if (blocks[i] && blocks[i + 1] && blocks[i + 1].length <= 3) toks.push({ digits: blocks[i] + blocks[i + 1], joined: true });
+  return toks;
+}
+function plausibleWindow(d, meterId, date) {
+  const rs = d.readings.filter(r => r.meterId === meterId && typeof r.value === 'number' && !r.reset).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const before = rs.filter(r => r.date <= date), after = rs.filter(r => r.date > date);
+  const P = before[before.length - 1], N = after[0];
+  if (!P) return null;
+  const days = Math.max(1, (Date.parse(date) - Date.parse(P.date)) / 864e5);
+  // Verbrauch pro Tag: zuletzt (für den erwarteten Wert) und der höchste im letzten Jahr (Heizung im Winter!) für die Obergrenze
+  let rate = 0, rmax = 0, last = P;
+  for (let i = before.length - 2; i >= 0; i--) {
+    const r = before[i], dd = (Date.parse(last.date) - Date.parse(r.date)) / 864e5;
+    if ((Date.parse(date) - Date.parse(r.date)) / 864e5 > 400) break;
+    if (dd < 20) continue;
+    const q = Math.max(0, (last.value - r.value) / dd);
+    if (!rate) rate = q;
+    rmax = Math.max(rmax, q); last = r;
+  }
+  const exp = rate * days;
+  const upper = N ? N.value : P.value + Math.max(rmax * days * 2, exp * 3, Math.max(1, Math.abs(P.value) * 0.02));
+  const dec = Math.max(0, ...rs.slice(-6).map(r => decimalsOf(r.value)));
+  return { lower: P.value, upper, expected: P.value + exp, dec };
+}
+function pickValue(lines, meter, date, d) {
+  const w = plausibleWindow(d, meter.id, date);
+  if (!w) return null;
+  const sv = serialDigits(meter.name);
+  const cands = [];
+  for (const t of numberTokens(lines, sv)) {
+    const n = parseInt(t.digits, 10);
+    if (!isFinite(n)) continue;
+    for (let k = 0; k <= 3; k++) {
+      const v = n / Math.pow(10, k);
+      if (v < w.lower - 1e-9 || v > w.upper + 1e-9) continue;
+      cands.push({ v: Math.round(v * 1000) / 1000, k, len: t.digits.length, joined: !!t.joined });
+    }
+  }
+  if (!cands.length) return null;
+  // bevorzugt: übliche Nachkommastellen dieses Zählers, dann nahe am erwarteten Stand, dann mehr Ziffern
+  cands.sort((a, b) => (Math.abs(a.k - w.dec) - Math.abs(b.k - w.dec)) || (Math.abs(a.v - w.expected) - Math.abs(b.v - w.expected)) || (b.len - a.len));
+  const best = cands[0];
+  const rivals = new Set(cands.filter(c => c.k === best.k).map(c => c.v));
+  return { value: best.v, unsure: rivals.size > 1 || best.k !== w.dec, note: 'Schnell gelesen (Texterkennung)' + (rivals.size > 1 ? ' – mehrere passende Zahlen, bitte prüfen' : best.k !== w.dec ? ' – Nachkommastellen bitte prüfen' : '') };
+}
+async function recognizeFast(b64, meterIds, date) {
+  if (!OCR_URL || !meterIds || !meterIds.length || !date) return null;
+  const d = await loadData();
+  const lines = await ocrLines(b64);
+  let meter = meterIds.length === 1 ? d.meters.find(m => m.id === meterIds[0]) : null;
+  if (!meter) { // ganzes Foto: Zähler über die Nummer bestimmen, nur wenn genau einer zu sehen ist
+    const { serialHits } = matchPhoto(d.meters.filter(m => meterIds.includes(m.id)), lines.map(l => ({ t: l.text })));
+    if (serialHits.length !== 1) return null;
+    meter = serialHits[0].m;
+  }
+  const r = pickValue(lines, meter, date, d);
+  return r ? [{ meterId: meter.id, serial: '', value: r.value, unsure: r.unsure, note: r.note }] : null;
+}
+
+async function recognize(image, meters, opts = {}) {
   const b64 = String(image).replace(/^data:image\/\w+;base64,/, '');
   if (!b64 || b64.length < 100) throw new Error('Kein Bild empfangen');
   const errors = [];
+  if (OCR_URL && opts.date) {
+    try {
+      const fr = await recognizeFast(b64, meters.map(m => m.id), opts.date);
+      if (fr) return { engine: 'ocr', readings: fr };
+    } catch (e) { errors.push('Schnell-Erkennung: ' + e.message); }
+  }
   if (ENGINE === 'auto' || ENGINE === 'ollama') {
     try {
       const st = await ollamaStatus();
@@ -327,7 +419,8 @@ async function runWorker() {
         const last = lastValues(d);
         const meters = d.meters.map(m => ({ id: m.id, name: m.name, unit: m.unit, last: last[m.id] }));
         const ms = j.onlyMeter ? meters.filter(m => m.id === j.onlyMeter) : Array.isArray(j.meterIds) ? meters.filter(m => j.meterIds.includes(m.id)) : meters;
-        const r = await recognize(j.image, ms.length ? ms : meters);
+        // Vorab gelesen (Texterkennung auf dem ganzen Foto bei der Suche)? Dann kein Modell nötig.
+        const r = Array.isArray(j.preset) && j.preset.length ? { engine: 'ocr', readings: j.preset } : await recognize(j.image, ms.length ? ms : meters, { date: j.date });
         // Automatisch gefundene Fotos, deren Stände schon erfasst sind, gar nicht erst zur Prüfung vorlegen
         if (j.source && r.readings.length && r.readings.every(x => x.meterId && hasReading(d, x.meterId, j.date))) j.drop = true;
         j.readings = r.readings; j.engine = r.engine; j.status = 'done'; j.error = null;
@@ -487,7 +580,17 @@ function planTargets(serialHits, kwHits, boxOf) {
   for (const g of groups.values()) targets.push(g.length === 1 ? { ids: [g[0].m.id], box: g[0].box } : { ids: g.map(x => x.m.id), box: null });
   return targets;
 }
-async function queueTargets({ work, date, source, extra, targets, tmps, label }) {
+function presetsFrom(lines, ids, d, date) {
+  const out = {};
+  if (!lines || !lines.length) return out;
+  for (const id of ids) {
+    const m = d.meters.find(x => x.id === id); if (!m) continue;
+    const r = pickValue(lines, m, date, d);
+    if (r) out[id] = { meterId: id, serial: '', value: r.value, unsure: r.unsure, note: r.note };
+  }
+  return out;
+}
+async function queueTargets({ work, date, source, extra, targets, tmps, label, presets = {} }) {
   let n = 0; const fullIds = [];
   for (const t of targets) {
     let imgFile = null;
@@ -496,11 +599,12 @@ async function queueTargets({ work, date, source, extra, targets, tmps, label })
       try { await cropAround(work, t.box, imgFile); } catch (e) { imgFile = null; }
     }
     if (!imgFile) { fullIds.push(...t.ids); continue; }
-    await pushJob(imgFile, { date, source, ...extra, ...(t.ids.length === 1 ? { onlyMeter: t.ids[0] } : { meterIds: t.ids }) }, label, true); n++;
+    await pushJob(imgFile, { date, source, ...extra, ...(t.ids.length === 1 ? { onlyMeter: t.ids[0], ...(presets[t.ids[0]] ? { preset: [presets[t.ids[0]]] } : {}) } : { meterIds: t.ids }) }, label, true); n++;
   }
   if (fullIds.length) {
     const ids = [...new Set(fullIds)];
-    await pushJob(work, { date, source, ...extra, ...(ids.length === 1 ? { onlyMeter: ids[0] } : { meterIds: ids }) }, label, false); n++;
+    const pre = ids.map(id => presets[id]).filter(Boolean);
+    await pushJob(work, { date, source, ...extra, ...(ids.length === 1 ? { onlyMeter: ids[0] } : { meterIds: ids }), ...(pre.length === ids.length ? { preset: pre } : {}) }, label, false); n++;
   }
   return n;
 }
@@ -558,7 +662,11 @@ async function scanPhotos() {
         if (serialHits.length || kwHits.length) {
           const targets = planTargets(serialHits.filter(fresh), kwHits.filter(fresh), sv => findSerialBox(words, sv));
           if (!targets.length) { state = 3; scan.dups++; }
-          else { await queueTargets({ work, date: f.date, source: f.rel, extra: {}, targets, tmps, label: 'gefunden' }); state = 1; scan.hits++; }
+          else {
+            let presets = {};
+            if (OCR_URL) { try { presets = presetsFrom(await ocrLines((await fsp.readFile(work)).toString('base64')), targets.flatMap(t => t.ids), d, f.date); } catch (e) {} }
+            await queueTargets({ work, date: f.date, source: f.rel, extra: {}, targets, tmps, label: 'gefunden', presets }); state = 1; scan.hits++;
+          }
         }
         scanState.done[f.rel] = state;
         scan.checked++;
@@ -700,7 +808,8 @@ async function scanImmich() {
             if (IM) { try { ({ w: W, h: H } = await imSize(work)); } catch (e) {} }
             const px = b => (b && IM ? { x: b.x * W, y: b.y * H, w: Math.max(b.w * W, 20), h: Math.max(b.h * H, 10) } : null);
             const targets = planTargets(sh, kh.map(x => ({ ...x, box: px(x.box) })), sv => px(ocrBoxFor(ocr, sv))).map(t => t);
-            await queueTargets({ work, date, source: 'immich:' + (c.a.originalFileName || id), extra: { immichId: id }, targets, tmps, label: 'aus Immich' });
+            const presets = presetsFrom(ocr.map(o => ({ text: o.text })), targets.flatMap(t => t.ids), d, date);
+            await queueTargets({ work, date, source: 'immich:' + (c.a.originalFileName || id), extra: { immichId: id }, targets, tmps, label: 'aus Immich', presets });
             state = 1; scan.hits++;
           }
         }
@@ -1023,7 +1132,7 @@ const server = http.createServer(async (req, res) => {
       const o = await ollamaStatus();
       let tess = false;
       await new Promise(r => execFile('tesseract', ['--version'], err => { tess = !err; r(); }));
-      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON, backup: backupInfo.enabled ? { last: backupInfo.last, count: backupInfo.count, error: backupInfo.error } : null, push: !!NTFY_URL, fotoscan: scan.enabled ? { source: scan.source, error: scan.error, since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, dups: scan.dups, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
+      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, fastOcr: !!OCR_URL, auth: AUTH_ON, backup: backupInfo.enabled ? { last: backupInfo.last, count: backupInfo.count, error: backupInfo.error } : null, push: !!NTFY_URL, fotoscan: scan.enabled ? { source: scan.source, error: scan.error, since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, dups: scan.dups, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
     }
     if (req.method === 'POST' && url.pathname === '/api/erkennen') {
       const p = JSON.parse(await readBody(req));
