@@ -64,3 +64,11 @@ Mit `IMMICH_URL` und `IMMICH_API_KEY` fragt der Server Immich nach Fotos, deren 
 - Gefundene Zählerfotos kommen in Immich in das Album `IMMICH_ALBUM` (Standard „Zähler“) und werden archiviert (`IMMICH_ARCHIVE`, „0“ = nicht).
 - API-Schlüssel mit den Rechten: asset.read, asset.download, asset.update, album.read, album.create, albumAsset.create (oder „Alle“).
 - Neue Fotos erscheinen erst, wenn Immich sie eingelesen und die Texterkennung durchlaufen hat.
+
+## Erkennungswörter
+
+Ist die Zählernummer auf dem Foto nicht lesbar, sucht der Server zusätzlich nach Erkennungswörtern (z. B. Hersteller). Ohne eigene Angabe werden Markenwörter aus dem Zählernamen genommen (z. B. „Aquamess“, „Optiline“, „Iskra“, „Honeywell“). In der App unter Zähler → Ändern lassen sich eigene Wörter festlegen.
+- Passt ein Wort nur zu einem Zähler, wird um das Wort herum ausgeschnitten.
+- Passt es zu mehreren (Kalt-/Warmwasser „Optiline“), bekommt das Modell das ganze Foto und ordnet selbst zu (Farbe, Nummer).
+- Bei der Nummer ist ein verlesenes Zeichen erlaubt, außer die gelesene Zahl ist genau die Nummer eines anderen Zählers. Ist eine verlesene Nummer mehrdeutig, entscheidet das Modell.
+- Im Ordner-Modus werden quer liegende Fotos ohne Treffer zusätzlich um 90°/270° gedreht gelesen.

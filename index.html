@@ -662,7 +662,9 @@ function meterDialog(){
     const m=meterById(b.dataset.ren);
     const n=prompt('Name',m.name);if(n===null)return;
     const u=prompt('Einheit',m.unit);if(u===null)return;
-    m.name=n.trim()||m.name;m.unit=u.trim()||m.unit;await saveMeters();pushRemote({meters:[m]});meterDialog();
+    const k=prompt('Erkennungswörter für die automatische Suche, mit Komma getrennt (z. B. Hersteller wie „aquamess“). Hilft, wenn die Zählernummer auf dem Foto schlecht lesbar ist. Leer = automatisch aus dem Namen.',(m.keywords||[]).join(', '));if(k===null)return;
+    m.name=n.trim()||m.name;m.unit=u.trim()||m.unit;
+    const kw=k.split(',').map(x=>x.trim()).filter(x=>x.length>=4).slice(0,5);if(kw.length)m.keywords=kw;else delete m.keywords;await saveMeters();pushRemote({meters:[m]});meterDialog();
   });
   document.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
     const m=meterById(b.dataset.del);
@@ -816,7 +818,7 @@ async function syncRemote(){
       readings=readings.filter(r=>!sdel.has(r.id)&&!sdel.has(r.meterId));
       meters=meters.filter(m=>!sdel.has(m.id));
       if(readings.length+meters.length!==n0)changed=true;
-      for(const m of d.meters){const l=meters.find(x=>x.id===m.id);if(l&&(l.name!==m.name||l.unit!==m.unit||l.price!==m.price)){l.name=m.name;l.unit=m.unit;if(m.price==null)delete l.price;else l.price=m.price;changed=true;}}
+      for(const m of d.meters){const l=meters.find(x=>x.id===m.id);if(l&&(l.name!==m.name||l.unit!==m.unit||l.price!==m.price||JSON.stringify(l.keywords)!==JSON.stringify(m.keywords))){l.name=m.name;l.unit=m.unit;if(m.price==null)delete l.price;else l.price=m.price;if(m.keywords==null)delete l.keywords;else l.keywords=m.keywords;changed=true;}}
       for(const x of d.readings){const i=readings.findIndex(y=>y.id===x.id);if(i>=0&&JSON.stringify(readings[i])!==JSON.stringify(x)){readings[i]=x;changed=true;}}
     }
     for(const m of d.meters)if(!del.has(m.id)&&!meters.some(x=>x.id===m.id)){meters.push(m);changed=true;}

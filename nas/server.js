@@ -78,6 +78,7 @@ async function applySync(p) {
       const i = d.meters.findIndex(x => x.id === m.id);
       const clean = { id: m.id, name: String(m.name || '').slice(0, 200), unit: String(m.unit || '').slice(0, 20) };
       if (typeof m.price === 'number' && isFinite(m.price) && m.price >= 0 && m.price < 1e6) clean.price = m.price;
+      if (Array.isArray(m.keywords)) clean.keywords = m.keywords.map(k => String(k).trim().slice(0, 30)).filter(k => k.length >= 4).slice(0, 5);
       if (i >= 0) d.meters[i] = clean; else d.meters.push(clean);
     }
     for (const r of (p.readings || [])) {
@@ -101,7 +102,7 @@ function buildPrompt(meters) {
   const list = meters.map(m => `- ${m.id}: ${m.name} (Einheit ${m.unit})`).join('\n');
   return `Das Foto zeigt einen oder zwei Zähler (Strom, Wärme, Wasser oder Gas). Lies die Zählernummer (Seriennummer) und den aktuellen Zählerstand ab und ordne sie einem dieser bekannten Zähler zu (die Seriennummer steht im Namen):
 ${list}
-Regeln: Wert als Zahl mit Punkt als Dezimaltrenner, in der Einheit des Zählers. Wasserzähler: schwarze Ziffern plus rote Ziffern (Nachkommastellen in m³); bei Zählern mit Zeigerrädchen die Zeiger ignorieren und nur das Zahlenwerk lesen. Gaszähler: 5 Stellen vor dem Komma, 3 rote Nachkommastellen. Stromzähler mit rotem Kästchen: die rote letzte Ziffer ist 1/10 kWh. Wärmezähler: nur kWh-Anzeige übernehmen; zeigt das Display eine andere Einheit (z. B. m³), gib value null an. Zeigt das Foto zwei Zähler, gib zwei Einträge zurück. Passt die Seriennummer zu keinem bekannten Zähler, setze meterId null und trage die gelesene Nummer bei serial ein. Ist eine Ziffer nicht sicher lesbar, setze unsure true und erkläre es kurz in note.
+Regeln: Wert als Zahl mit Punkt als Dezimaltrenner, in der Einheit des Zählers. Wasserzähler: schwarze Ziffern plus rote Ziffern (Nachkommastellen in m³); bei Zählern mit Zeigerrädchen die Zeiger ignorieren und nur das Zahlenwerk lesen. Gaszähler: 5 Stellen vor dem Komma, 3 rote Nachkommastellen. Stromzähler mit rotem Kästchen: die rote letzte Ziffer ist 1/10 kWh. Wärmezähler: nur kWh-Anzeige übernehmen; zeigt das Display eine andere Einheit (z. B. m³), gib value null an. Zeigt das Foto zwei Zähler, gib zwei Einträge zurück. Ist die Seriennummer nicht lesbar, ordne den Zähler anhand von Hersteller, Bauart und Farbe zu (Kaltwasser: blaues Zifferblatt, Warmwasser: rotes Zifferblatt) und setze unsure true. Passt die Seriennummer zu keinem bekannten Zähler, setze meterId null und trage die gelesene Nummer bei serial ein. Ist eine Ziffer nicht sicher lesbar, setze unsure true und erkläre es kurz in note.
 Antworte NUR mit JSON: {"readings":[{"meterId":"m3"|null,"serial":"…","value":123.4|null,"unsure":false,"note":""}]}`;
 }
 
@@ -410,7 +411,83 @@ function hasSerial(flat, s) {
   }
   return false;
 }
-const hasJob = (meterId, date) => jobs.some(j => j.onlyMeter === meterId && j.date === date);
+const hasJob = (meterId, date) => jobs.some(j => j.date === date && (j.onlyMeter === meterId || (Array.isArray(j.meterIds) && j.meterIds.includes(meterId))));
+// Erkennungswörter je Zähler (z. B. Hersteller), falls die Seriennummer auf dem Foto nicht lesbar ist.
+// Eigene Wörter aus der App, sonst Wörter mit mind. 5 Buchstaben in der Klammer des Namens ("Aquamess", "Optiline", "Honeywell").
+function meterKeywords(m) {
+  if (Array.isArray(m.keywords)) return m.keywords.map(k => String(k).toLowerCase().replace(/[^a-z0-9äöü]/g, '')).filter(k => k.length >= 4);
+  const generic = /^(strom|wasser|wärme|waerme|kaltwasser|warmwasser|hauptzähler|zähler|zaehler|heizung|garten|wohnung|ferienwohnung|keller|haupt)$/i;
+  return (String(m.name).match(/[A-Za-zÄÖÜäöü]{5,}/g) || []).filter(w => !generic.test(w)).map(k => k.toLowerCase());
+}
+const normTxt = t => String(t || '').toLowerCase().replace(/[^a-z0-9äöü]/g, '');
+// items: [{ t, box }] (box in beliebiger Einheit). Liefert Treffer über Seriennummer und, wo die fehlt, über Erkennungswörter.
+function matchPhoto(meters, items) {
+  const flat = normTxt(items.map(i => i.t).join(''));
+  const serialHits = [], kwHits = [];
+  const all = meters.map(m => serialDigits(m.name)).filter(x => x.length >= 6);
+  // Ein Zeichen Abweichung erlauben, aber nicht, wenn die gelesene Zahl genau die Nummer eines anderen Zählers ist (16015433 vs. 16015436)
+  const fuzzy = new Map(); // gelesene, leicht abweichende Zahl -> Zähler, auf die sie passt
+  const serialIn = (sv, m) => {
+    if (flat.includes(sv)) return true;
+    if (sv.length < 7) return false;
+    for (let i = 0; i + sv.length <= flat.length; i++) {
+      const sub = flat.slice(i, i + sv.length);
+      let bad = 0; for (let k = 0; k < sv.length && bad < 2; k++) if (sub[k] !== sv[k]) bad++;
+      if (bad < 2 && !all.some(o => o !== sv && sub === o)) { const g = fuzzy.get(sub) || []; g.push({ m, sv }); fuzzy.set(sub, g); return 'fuzzy'; }
+    }
+    return false;
+  };
+  for (const m of meters) {
+    const sv = serialDigits(m.name);
+    const si = sv.length >= 6 ? serialIn(sv, m) : false;
+    if (si === 'fuzzy') continue; // wird unten entschieden
+    if (sv.length >= 6 && (si || (sv.length >= 8 && new RegExp('(^|\\D)' + sv.slice(-6) + '(\\D|$)').test(items.map(i => normTxt(i.t)).join(' '))))) { serialHits.push({ m, sv }); continue; }
+    for (const kw of meterKeywords(m)) {
+      if (hasSerial(flat, kw)) {
+        const it = items.find(i => i.box && hasSerial(normTxt(i.t), kw));
+        kwHits.push({ m, kw, box: it ? it.box : null }); break;
+      }
+    }
+  }
+  for (const [sub, g] of fuzzy) {
+    if (g.length === 1) serialHits.push(g[0]);
+    else for (const x of g) kwHits.push({ m: x.m, kw: 'nr:' + sub, box: null }); // z. B. 1601543B: Modell entscheidet anhand des ganzen Fotos
+  }
+  return { serialHits, kwHits };
+}
+// Plant die Aufträge: Seriennummer -> Ausschnitt für genau diesen Zähler; ein Erkennungswort für nur einen Zähler -> Ausschnitt;
+// mehrere Zähler mit demselben Wort (z. B. Kalt-/Warmwasser) -> ganzes Foto, das Modell ordnet zu.
+function planTargets(serialHits, kwHits, boxOf) {
+  const targets = serialHits.map(x => ({ ids: [x.m.id], box: boxOf(x.sv) }));
+  const groups = new Map();
+  for (const x of kwHits) { const g = groups.get(x.kw) || []; g.push(x); groups.set(x.kw, g); }
+  for (const g of groups.values()) targets.push(g.length === 1 ? { ids: [g[0].m.id], box: g[0].box } : { ids: g.map(x => x.m.id), box: null });
+  return targets;
+}
+async function queueTargets({ work, date, source, extra, targets, tmps, label }) {
+  let n = 0; const fullIds = [];
+  for (const t of targets) {
+    let imgFile = null;
+    if (IM && t.box) {
+      imgFile = path.join(os.tmpdir(), 'zs-crop-' + crypto.randomBytes(6).toString('hex') + '.jpg'); tmps.push(imgFile);
+      try { await cropAround(work, t.box, imgFile); } catch (e) { imgFile = null; }
+    }
+    if (!imgFile) { fullIds.push(...t.ids); continue; }
+    await pushJob(imgFile, { date, source, ...extra, ...(t.ids.length === 1 ? { onlyMeter: t.ids[0] } : { meterIds: t.ids }) }, label, true); n++;
+  }
+  if (fullIds.length) {
+    const ids = [...new Set(fullIds)];
+    await pushJob(work, { date, source, ...extra, ...(ids.length === 1 ? { onlyMeter: ids[0] } : { meterIds: ids }) }, label, false); n++;
+  }
+  return n;
+}
+async function pushJob(file, o, label, cropped) {
+  const buf = await fsp.readFile(file);
+  const j = { id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), status: 'pending', created: Date.now(), image: 'data:image/jpeg;base64,' + buf.toString('base64'), ...o };
+  jobs.push(j); await saveJobs(); runWorker();
+  console.log(`[${new Date().toLocaleString('de-DE')}] Zählerfoto ${label}: ${o.source} (${(o.onlyMeter ? [o.onlyMeter] : o.meterIds).join(', ')}${cropped ? ', Ausschnitt' : ', ganzes Foto'})`);
+}
+
 const hasReading = (d, meterId, date) => d.readings.some(r => r.meterId === meterId && Math.abs(Date.parse(r.date) - Date.parse(date)) <= 864e5);
 async function cropAround(img, box, outFile) {
   const { w: W, h: H } = await imSize(img);
@@ -440,30 +517,25 @@ async function scanPhotos() {
           work = path.join(os.tmpdir(), 'zs-scan-' + crypto.randomBytes(6).toString('hex') + '.jpg'); tmps.push(work);
           await run(IM, [file, '-auto-orient', '-resize', '2400x2400>', '-quality', '92', work], 120000);
         }
-        const text = await run('tesseract', [work, 'stdout', '--psm', '11', '-l', 'eng', 'tsv']);
-        const words = parseTsv(text);
-        const flat = words.map(w => w.t).join('').replace(/[\s.,]/g, '');
         const d = await loadData();
-        const found = d.meters.map(m => ({ m, sv: serialDigits(m.name) })).filter(x => x.sv.length >= 6 && hasSerial(flat, x.sv));
-        let state = 0;
-        if (found.length) {
-          const fresh = found.filter(x => !hasReading(d, x.m.id, f.date) && !hasJob(x.m.id, f.date));
-          if (!fresh.length) { state = 3; scan.dups++; }
-          for (const x of fresh) {
-            let imgFile = null; const box = findSerialBox(words, x.sv);
-            if (IM && box) {
-              imgFile = path.join(os.tmpdir(), 'zs-crop-' + crypto.randomBytes(6).toString('hex') + '.jpg'); tmps.push(imgFile);
-              try { await cropAround(work, box, imgFile); } catch (e) { imgFile = null; }
-            }
-            if (!imgFile) imgFile = work;
-            const buf = await fsp.readFile(imgFile);
-            const j = { id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), date: f.date, status: 'pending', created: Date.now(), image: 'data:image/jpeg;base64,' + buf.toString('base64'), source: f.rel };
-            if (imgFile !== work) j.onlyMeter = x.m.id; // Ausschnitt zeigt genau diesen Zähler
-            jobs.push(j); await saveJobs(); runWorker();
-            state = 1;
-            console.log(`[${new Date().toLocaleString('de-DE')}] Zählerfoto gefunden: ${f.rel} (${x.m.name}${imgFile !== work ? ', Ausschnitt' : ''})`);
+        let words = parseTsv(await run('tesseract', [work, 'stdout', '--psm', '11', '-l', 'eng', 'tsv']));
+        let { serialHits, kwHits } = matchPhoto(d.meters, words.map(w => ({ t: w.t, box: w })));
+        if (IM && !serialHits.length && !kwHits.length) {
+          // Foto liegt quer, ohne dass das Handy es vermerkt hat: gedreht noch einmal lesen
+          for (const deg of ['90', '270']) {
+            const rot = path.join(os.tmpdir(), 'zs-rot-' + crypto.randomBytes(6).toString('hex') + '.jpg'); tmps.push(rot);
+            await run(IM, [work, '-rotate', deg, '-quality', '92', rot], 60000);
+            const w2 = parseTsv(await run('tesseract', [rot, 'stdout', '--psm', '11', '-l', 'eng', 'tsv']));
+            const m2 = matchPhoto(d.meters, w2.map(w => ({ t: w.t, box: w })));
+            if (m2.serialHits.length || m2.kwHits.length) { work = rot; words = w2; ({ serialHits, kwHits } = m2); break; }
           }
-          if (state === 1) scan.hits++;
+        }
+        const fresh = x => !hasReading(d, x.m.id, f.date) && !hasJob(x.m.id, f.date);
+        let state = 0;
+        if (serialHits.length || kwHits.length) {
+          const targets = planTargets(serialHits.filter(fresh), kwHits.filter(fresh), sv => findSerialBox(words, sv));
+          if (!targets.length) { state = 3; scan.dups++; }
+          else { await queueTargets({ work, date: f.date, source: f.rel, extra: {}, targets, tmps, label: 'gefunden' }); state = 1; scan.hits++; }
         }
         scanState.done[f.rel] = state;
         scan.checked++;
@@ -498,9 +570,11 @@ async function immichApi(method, p, body, raw) {
 // Suchbegriffe je Zähler: Seriennummer am Stück und, falls im Namen mit Leerzeichen geschrieben, auch so
 function meterQueries(m) {
   const sv = serialDigits(m.name);
-  if (sv.length < 6) return null;
   const raw = (String(m.name).match(/(\d[\d ]{4,}\d)\s*\)?\s*$/) || [])[1] || sv;
-  return { sv, queries: [...new Set([sv, raw.trim()])] };
+  // Erkennungswörter zusätzlich gekürzt suchen: Immich vergleicht unscharf, "aquam" findet auch verlesenes "aquamoss"
+  const kws = meterKeywords(m);
+  const q = [...(sv.length >= 6 ? [sv, raw.trim()] : []), ...kws, ...kws.filter(k => k.length >= 7).map(k => k.slice(0, 5))];
+  return q.length ? { sv, queries: [...new Set(q)] } : null;
 }
 async function immichSearchOcr(text) {
   const out = []; let cursor;
@@ -582,13 +656,15 @@ async function scanImmich() {
         const date = assetDate(c.a);
         if (!date || date < PHOTO_SINCE) { scanState.immich[id] = 0; scan.remaining--; continue; }
         const ocr = (await immichApi('GET', `/assets/${id}/ocr`)) || [];
-        const flat = ocr.map(o => o.text).join('').replace(/[^0-9A-Za-z]/g, '');
-        const sure = c.meters.filter(x => hasSerial(flat, x.sv)); // Immich sucht unscharf: selbst nachprüfen
-        if (sure.length) {
+        const d = await loadData();
+        // Immich sucht unscharf: selbst nachprüfen (Seriennummer oder Erkennungswort, höchstens ein Zeichen Abweichung)
+        const nb = o => { const xs = [o.x1, o.x2, o.x3, o.x4], ys = [o.y1, o.y2, o.y3, o.y4]; const x0 = Math.min(...xs), y0 = Math.min(...ys); return { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 }; };
+        const { serialHits, kwHits } = matchPhoto(d.meters, ocr.map(o => ({ t: o.text, box: nb(o) })));
+        if (serialHits.length || kwHits.length) {
           toFile.push(id);
-          const d = await loadData();
-          const fresh = sure.filter(x => !hasReading(d, x.m.id, date) && !hasJob(x.m.id, date));
-          if (!fresh.length) { state = 3; scan.dups++; }
+          const fresh = x => !hasReading(d, x.m.id, date) && !hasJob(x.m.id, date);
+          const sh = serialHits.filter(fresh), kh = kwHits.filter(fresh);
+          if (!sh.length && !kh.length) { state = 3; scan.dups++; }
           else {
             const orig = path.join(os.tmpdir(), 'zs-im-' + crypto.randomBytes(6).toString('hex')); tmps.push(orig);
             await fsp.writeFile(orig, await immichApi('GET', `/assets/${id}/original`, null, true));
@@ -597,26 +673,11 @@ async function scanImmich() {
               work = orig + '.jpg'; tmps.push(work);
               await run(IM, [orig + '[0]', '-auto-orient', '-resize', '2400x2400>', '-quality', '92', work], 120000);
             }
-            let fullSent = false;
-            for (const x of fresh) {
-              let imgFile = work; const nb = ocrBoxFor(ocr, x.sv);
-              if (IM && nb) {
-                try {
-                  const { w: W, h: H } = await imSize(work);
-                  const crop = path.join(os.tmpdir(), 'zs-crop-' + crypto.randomBytes(6).toString('hex') + '.jpg'); tmps.push(crop);
-                  await cropAround(work, { x: nb.x * W, y: nb.y * H, w: Math.max(nb.w * W, 20), h: Math.max(nb.h * H, 10) }, crop);
-                  imgFile = crop;
-                } catch (e) {}
-              }
-              if (imgFile === work) { if (fullSent) continue; fullSent = true; } // ganzes Foto nur einmal schicken
-              const buf = await fsp.readFile(imgFile);
-              const mime = IM ? 'image/jpeg' : (c.a.originalMimeType || 'image/jpeg');
-              const j = { id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), date, status: 'pending', created: Date.now(), image: `data:${mime};base64,` + buf.toString('base64'), source: 'immich:' + (c.a.originalFileName || id), immichId: id };
-              if (imgFile !== work || fresh.length === 1) j.onlyMeter = x.m.id;
-              else j.meterIds = fresh.map(y => y.m.id);
-              jobs.push(j); await saveJobs(); runWorker();
-              console.log(`[${new Date().toLocaleString('de-DE')}] Zählerfoto aus Immich: ${c.a.originalFileName || id} (${x.m.name}${imgFile !== work ? ', Ausschnitt' : ''})`);
-            }
+            let W = 1, H = 1;
+            if (IM) { try { ({ w: W, h: H } = await imSize(work)); } catch (e) {} }
+            const px = b => (b && IM ? { x: b.x * W, y: b.y * H, w: Math.max(b.w * W, 20), h: Math.max(b.h * H, 10) } : null);
+            const targets = planTargets(sh, kh.map(x => ({ ...x, box: px(x.box) })), sv => px(ocrBoxFor(ocr, sv))).map(t => t);
+            await queueTargets({ work, date, source: 'immich:' + (c.a.originalFileName || id), extra: { immichId: id }, targets, tmps, label: 'aus Immich' });
             state = 1; scan.hits++;
           }
         }
