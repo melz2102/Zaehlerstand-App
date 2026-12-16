@@ -88,15 +88,15 @@ services:
         printf '%s {\n  encode gzip\n  request_body {\n    max_size 40MB\n  }\n  reverse_proxy zaehler:3000\n}\n' "$$DOMAIN" > $$F
         # Immich (Foto-App): eigene Anmeldung, keine Größenbegrenzung für Videos
         if [ -n "$$FOTO_DOMAIN" ]; then
-          printf '\n%s {\n  reverse_proxy %s:2283\n}\n' "$$FOTO_DOMAIN" "$$NAS_IP" >> $$F
+          printf '\n%s {\n  reverse_proxy %s:2283 host.docker.internal:2283 {\n    lb_policy first\n    lb_try_duration 5s\n    fail_duration 30s\n  }\n}\n' "$$FOTO_DOMAIN" "$$NAS_IP" >> $$F
         fi
         # Baustellen-Verwaltung: zusätzlich Passwort davor (Browser fragt nach Name + Passwort)
         if [ -n "$$BAU_DOMAIN" ]; then
           case "$$BAU_PASSWORT" in
             HIER*|"") printf '\n%s {\n  respond "Gesperrt: In der Compose-Datei bei BAU_PASSWORT ein Passwort eintragen." 503\n}\n' "$$BAU_DOMAIN" >> $$F ;;
-            AUS) printf '\n%s {\n  encode gzip\n  reverse_proxy %s:%s\n}\n' "$$BAU_DOMAIN" "$$NAS_IP" "$$BAU_PORT" >> $$F ;;
+            AUS) printf '\n%s {\n  encode gzip\n  reverse_proxy %s:%s host.docker.internal:%s {\n    lb_policy first\n    lb_try_duration 5s\n    fail_duration 30s\n  }\n}\n' "$$BAU_DOMAIN" "$$NAS_IP" "$$BAU_PORT" "$$BAU_PORT" >> $$F ;;
             *) H=$$(caddy hash-password --plaintext "$$BAU_PASSWORT")
-               printf '\n%s {\n  encode gzip\n  basic_auth {\n    %s %s\n  }\n  reverse_proxy %s:%s\n}\n' "$$BAU_DOMAIN" "$$BAU_USER" "$$H" "$$NAS_IP" "$$BAU_PORT" >> $$F ;;
+               printf '\n%s {\n  encode gzip\n  basic_auth {\n    %s %s\n  }\n  reverse_proxy %s:%s host.docker.internal:%s {\n    lb_policy first\n    lb_try_duration 5s\n    fail_duration 30s\n  }\n}\n' "$$BAU_DOMAIN" "$$BAU_USER" "$$H" "$$NAS_IP" "$$BAU_PORT" "$$BAU_PORT" >> $$F ;;
           esac
         fi
         caddy fmt --overwrite $$F >/dev/null 2>&1 || true
@@ -106,6 +106,9 @@ services:
       # links = Port am NAS (den die FRITZ!Box anspricht), rechts = Port im Container. Nicht die Standardports 80/443, die nutzt QNAP selbst.
       - "8180:80"
       - "8543:443"
+    # "host.docker.internal" = das NAS selbst über die interne Docker-Brücke (falls 192.168.178.40 aus dem Container nicht erreichbar ist)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - caddy_data:/data
       - caddy_config:/config
