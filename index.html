@@ -72,6 +72,7 @@ svg text.val{fill:var(--txt);font-weight:600}
 .chip{border:1px solid var(--line);background:var(--card);color:var(--txt);border-radius:20px;padding:8px 14px;white-space:nowrap;font-size:15px}
 .chip.on{background:var(--acc);color:var(--acc-t);border-color:var(--acc);font-weight:600}
 .chip.sm{padding:6px 12px;font-size:14px}
+.chips.cats{flex-wrap:wrap;overflow-x:visible}
 .chips.cats .chip{font-size:16px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;margin:4px 0}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}
@@ -128,7 +129,7 @@ function kvDel(k){return new Promise(res=>{
 
 /* ---------- Zustand ---------- */
 const COLORS=['var(--c0)','var(--c1)','var(--c2)','var(--c3)','var(--c4)','var(--c5)'];
-let meters=[],readings=[],selMeter=null,persistent=true;
+let meters=[],readings=[],selMeter=null,persistent=true,billing=null;
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const saveMeters=()=>kvSet('meters',meters);
 const saveReadings=()=>kvSet('readings',readings);
@@ -211,7 +212,7 @@ async function render(){
   const ys=years();
   if(selYear!=='alle'&&!ys.includes(selYear))selYear='alle';
   const present=[...new Set(meters.map(catOf))].sort((a,b)=>(CATS.indexOf(a)+9)%9-(CATS.indexOf(b)+9)%9);
-  if(!selCat||!present.includes(selCat))selCat=present[0];
+  if(!selCat||(!present.includes(selCat)&&selCat!=='Abrechnung'))selCat=present[0];
   const catMeters=meters.filter(m=>catOf(m)===selCat);
   if(selOne&&!catMeters.some(m=>m.id===selOne))selOne=null;
   const cm=selOne?catMeters.filter(m=>m.id===selOne):catMeters;
@@ -228,7 +229,8 @@ async function render(){
   if(readings.length&&!readings.some(r=>r.date.startsWith(today().slice(0,7))))h+=`<div class="panel warn">📷 Für ${new Date().toLocaleString('de-DE',{month:'long'})} sind noch keine Zählerstände erfasst.</div>`;
   if(!persistent)h+='<div class="panel warn">⚠️ Speicher im Browser nicht verfügbar – Daten gehen beim Schließen verloren. Bitte regelmäßig unter „Daten“ sichern.</div>';
   h+='<div class="chips">'+['alle',...ys].map(y=>`<button class="chip ${y===selYear?'on':''}" data-y="${y}">${y==='alle'?'Alle Jahre':y}</button>`).join('')+'</div>';
-  h+='<div class="chips cats">'+present.map(c=>`<button class="chip ${c===selCat?'on':''}" data-c="${c}">${CATICON[c]||''} ${c}</button>`).join('')+'</div>';
+  h+='<div class="chips cats">'+present.map(c=>`<button class="chip ${c===selCat?'on':''}" data-c="${c}">${CATICON[c]||''} ${c}</button>`).join('')+`<button class="chip ${selCat==='Abrechnung'?'on':''}" data-c="Abrechnung">🧾 Abrechnung</button>`+'</div>';
+  if(selCat==='Abrechnung'){main.innerHTML=h+billingView(selYear,ys);bind();if($('#bedit'))$('#bedit').onclick=billingDialog;return;}
   if(catMeters.length>1)h+='<div class="chips">'+[`<button class="chip sm ${!selOne?'on':''}" data-m="">Alle ${esc(selCat)}</button>`,...catMeters.map(m=>`<button class="chip sm ${selOne===m.id?'on':''}" data-m="${m.id}" style="${selOne===m.id?'':'border-color:'+colorOf(m)}">${esc(shortN(m))}</button>`)].join('')+'</div>';
   /* Kennzahlen */
   h+='<div class="cards">';
@@ -711,6 +713,130 @@ function download(name,text,type){
   a.href=u;a.download=name;document.body.appendChild(a);a.click();
   setTimeout(()=>{a.remove();URL.revokeObjectURL(u);},2000);
 }
+
+/* ---------- Abrechnung nach Parteien ---------- */
+function serialOf(name){const m=String(name).match(/(\d[\d ]{4,}\d)\s*\)?\s*$/);return m?m[1].replace(/\s/g,''):'';}
+function itemUnit(it){const m=it.terms.length&&meterById(it.terms[0].meterId);return m?m.unit:'';}
+function itemPrice(it){
+  if(typeof it.price==='number')return it.price;
+  for(const t of it.terms){const m=meterById(t.meterId);if(m&&priceOf(m))return priceOf(m);}
+  const m0=it.terms.length&&meterById(it.terms[0].meterId);
+  if(m0){const c=catOf(m0);const pm=meters.find(m=>catOf(m)===c&&m.unit===m0.unit&&priceOf(m));if(pm)return priceOf(pm);}
+  return null;
+}
+/* Verbrauch eines Postens je Monat: Summe der Zähler × Vorzeichen × Anteil */
+function itemMonthly(it,cache){
+  const per=it.terms.map(t=>({t,mo:cache[t.meterId]||(cache[t.meterId]=monthly(t.meterId))}));
+  const keys=new Set();per.forEach(x=>Object.keys(x.mo).forEach(k=>keys.add(k)));
+  const out={};
+  for(const ym of keys){
+    let v=0,part=false;
+    for(const x of per){const o=x.mo[ym];if(!o){part=true;continue;}v+=x.t.sign*x.t.share/100*o.v;if(o.days<dim(ym)*0.97)part=true;}
+    out[ym]={v,part};
+  }
+  return out;
+}
+function billingCalc(year){
+  const cache={},months=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`);
+  return (billing&&billing.parties||[]).map(p=>{
+    const items=p.items.map(it=>{
+      const mo=itemMonthly(it,cache);let v=0,n=0,part=false;
+      for(const ym of months)if(mo[ym]){v+=mo[ym].v;n++;if(mo[ym].part)part=true;}
+      const price=itemPrice(it);
+      return {it,mo,v:n?v:null,n,part:part||n<12,unit:itemUnit(it),price,cost:n&&price!=null?v*price:null};
+    });
+    return {p,items,total:items.reduce((a,x)=>a+(x.cost||0),0),anyCost:items.some(x=>x.cost!=null),months};
+  });
+}
+function termText(t){const m=meterById(t.meterId);return (t.sign<0?'− ':'+ ')+(m?shortN(m)+(serialOf(m.name)?'':''):'?')+(t.share!==100?' ('+fmt(t.share,1)+' %)':'');}
+function billingTables(year,withMonths){
+  const B=billingCalc(year);let h='';
+  for(const b of B){
+    h+=`<h4>👤 ${esc(b.p.name||'Partei')}</h4><table><thead><tr><th>Posten</th><th>Verbrauch ${year}</th><th>Preis</th><th>Kosten</th></tr></thead><tbody>`;
+    for(const x of b.items)h+=`<tr><td>${esc(x.it.label||'Posten')}<br><span class="mut" style="font-size:11px">${x.it.terms.map(termText).map(esc).join(' ')}</span></td><td class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':(x.part?'<span class="mut" title="nicht alle Monate vollständig erfasst">~</span>':'')+fmtV(x.v)+' '+esc(x.unit)}</td><td>${x.price!=null?esc(String(x.price).replace('.',','))+' €/'+esc(x.unit):'<span class="warn">fehlt</span>'}</td><td>${x.cost!=null?eur(x.cost):'–'}</td></tr>`;
+    if(b.anyCost)h+=`<tr class="sum"><td>Summe</td><td></td><td></td><td>${eur(b.total)}</td></tr>`;
+    h+='</tbody></table>';
+    if(withMonths&&b.items.length){
+      h+=`<table><thead><tr><th>Monat</th>${b.items.map(x=>`<th>${esc(x.it.label||'Posten')}<br><span class="mut">${esc(x.unit)}</span></th>`).join('')}</tr></thead><tbody>`;
+      b.months.forEach((ym,i)=>{h+=`<tr><td>${MONTHN[i]}</td>${b.items.map(x=>{const o=x.mo[ym];return `<td class="${o&&o.v<0?'warn':''}">${o?(o.part?'~':'')+fmtV(o.v):'–'}</td>`;}).join('')}</tr>`;});
+      h+='</tbody></table>';
+    }
+  }
+  return h;
+}
+function billingView(selY,ys){
+  const year=selY==='alle'?(ys.includes(String(new Date().getFullYear()))?String(new Date().getFullYear()):ys[ys.length-1]):selY;
+  let h='<div class="panel">';
+  if(!billing||!billing.parties||!billing.parties.length){
+    h+=`<h2>🧾 Abrechnung nach Parteien</h2><div class="mut" style="font-size:14px;margin-bottom:10px">Hier wird der Verbrauch auf die Parteien im Haus aufgeteilt, z. B. Wasser: Hauptzähler minus Unterzähler. Jeder Posten besteht aus Zählern mit Plus, Minus und Anteil in Prozent.</div><div class="row2"><button class="btn pri" id="bedit">⚙️ Parteien einrichten</button></div></div>`;
+    return h;
+  }
+  h+=`<h2>🧾 Abrechnung ${esc(year||'')}</h2>`+(selY==='alle'?'<div class="mut" style="font-size:13px">Jahr oben auswählen – gezeigt wird '+esc(year||'')+'.</div>':'');
+  h+='<div class="rep tw">'+(year?billingTables(year,true):'')+'</div>';
+  h+=`<div class="mut" style="font-size:12px;margin-top:6px">~ = nicht alle Monate vollständig erfasst · rot = negativer Wert (Unterzähler größer als Hauptzähler – Ablesung prüfen) · Kosten ohne Grundgebühren.</div><div class="row2"><button class="btn" id="bedit">⚙️ Parteien und Posten bearbeiten</button></div></div>`;
+  return h;
+}
+/* Vorlage für dieses Haus: Taubert / Schneider (über die Zählernummern zugeordnet) */
+function billingTemplate(){
+  const id=s=>{const m=meters.find(x=>serialOf(x.name)===s);return m?m.id:null;};
+  const T=(s,sign=1,share=100)=>{const m=id(s);return m?{meterId:m,sign,share}:null;};
+  const it=(label,terms)=>({id:uid(),label,terms:terms.filter(Boolean)});
+  return {parties:[
+    {id:uid(),name:'Taubert',items:[
+      it('Wasser',[T('22112253'),T('23481498',-1),T('22495994',-1)]),
+      it('Heizung',[T('16015436')]),
+      it('Strom',[T('22151402')]),
+    ]},
+    {id:uid(),name:'Schneider',items:[
+      it('Wasser',[T('23481498'),T('22495994')]),
+      it('Heizung',[T('16015427'),T('16015433',-1),T('16015436',-1)]),
+      it('Warmwasserbereitung',[T('16015433')]),
+      it('Strom',[T('62285253')]),
+      it('Gas',[T('2541480020')]),
+    ]},
+  ]};
+}
+function billingDialog(){
+  let B=JSON.parse(JSON.stringify(billing&&billing.parties?billing:{parties:[]}));
+  const opts=sel=>meters.map(m=>`<option value="${m.id}" ${m.id===sel?'selected':''}>${esc(m.name)}</option>`).join('');
+  const draw=()=>{
+    let h='<h3>⚙️ Parteien und Posten</h3><div class="mut" style="font-size:13px">Ein Posten ist die Summe von Zählern: <b>+</b> zählt dazu, <b>−</b> zieht ab (z. B. Hauptzähler − Unterzähler). Mit dem Anteil in % teilst du einen Zähler auf, z. B. 50 % für jede Partei. Kein Preis eingetragen = Preis des Zählers.</div>';
+    if(!B.parties.length)h+=`<div class="row2"><button class="btn pri" id="btpl">Vorlage Taubert / Schneider laden</button></div>`;
+    B.parties.forEach((p,pi)=>{
+      h+=`<div class="panel" style="margin-top:12px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-pn="${pi}" value="${esc(p.name)}" placeholder="Name der Partei" style="flex:3"><button class="btn sm danger" data-pdel="${pi}" style="flex:0">✕</button></div>`;
+      p.items.forEach((it,ii)=>{
+        h+=`<div style="border-top:1px solid var(--line);margin-top:10px;padding-top:8px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-il="${pi}.${ii}" value="${esc(it.label)}" placeholder="Posten, z. B. Wasser" style="flex:3"><input type="text" data-ip="${pi}.${ii}" value="${it.price!=null?esc(String(it.price).replace('.',',')):''}" placeholder="Preis (optional)" style="flex:2;min-width:90px"><button class="btn sm danger" data-idel="${pi}.${ii}" style="flex:0">✕</button></div>`;
+        it.terms.forEach((t,ti)=>{
+          h+=`<div class="row2" style="margin-top:6px;align-items:center"><select data-ts="${pi}.${ii}.${ti}" style="flex:0;width:64px"><option value="1" ${t.sign>0?'selected':''}>+</option><option value="-1" ${t.sign<0?'selected':''}>−</option></select><select data-tm="${pi}.${ii}.${ti}" style="flex:4">${opts(t.meterId)}</select><input type="number" data-tp="${pi}.${ii}.${ti}" value="${t.share}" min="0" max="100" step="1" style="flex:0;width:80px"><span class="mut">%</span><button class="btn sm" data-tdel="${pi}.${ii}.${ti}" style="flex:0">✕</button></div>`;
+        });
+        h+=`<div class="row2" style="margin-top:6px"><button class="btn sm" data-tadd="${pi}.${ii}">+ Zähler</button></div></div>`;
+      });
+      h+=`<div class="row2"><button class="btn sm" data-iadd="${pi}">+ Posten</button></div></div>`;
+    });
+    h+=`<div class="row2"><button class="btn" id="padd">+ Partei</button></div><div class="row2"><button class="btn" id="bcancel">Abbrechen</button><button class="btn pri" id="bsave">Speichern</button></div>`;
+    layer(h);
+    const at=s=>s.split('.').map(Number);
+    document.querySelectorAll('[data-pn]').forEach(e=>e.oninput=()=>{B.parties[+e.dataset.pn].name=e.value;});
+    document.querySelectorAll('[data-il]').forEach(e=>e.oninput=()=>{const [p,i]=at(e.dataset.il);B.parties[p].items[i].label=e.value;});
+    document.querySelectorAll('[data-ip]').forEach(e=>e.oninput=()=>{const [p,i]=at(e.dataset.ip);const v=parseNum(e.value);if(e.value.trim()===''||v==null)delete B.parties[p].items[i].price;else B.parties[p].items[i].price=v;});
+    document.querySelectorAll('[data-ts]').forEach(e=>e.onchange=()=>{const [p,i,t]=at(e.dataset.ts);B.parties[p].items[i].terms[t].sign=+e.value;});
+    document.querySelectorAll('[data-tm]').forEach(e=>e.onchange=()=>{const [p,i,t]=at(e.dataset.tm);B.parties[p].items[i].terms[t].meterId=e.value;});
+    document.querySelectorAll('[data-tp]').forEach(e=>e.oninput=()=>{const [p,i,t]=at(e.dataset.tp);B.parties[p].items[i].terms[t].share=Math.max(0,Math.min(100,parseNum(e.value)??100));});
+    document.querySelectorAll('[data-tdel]').forEach(e=>e.onclick=()=>{const [p,i,t]=at(e.dataset.tdel);B.parties[p].items[i].terms.splice(t,1);draw();});
+    document.querySelectorAll('[data-tadd]').forEach(e=>e.onclick=()=>{const [p,i]=at(e.dataset.tadd);B.parties[p].items[i].terms.push({meterId:meters[0].id,sign:1,share:100});draw();});
+    document.querySelectorAll('[data-idel]').forEach(e=>e.onclick=()=>{const [p,i]=at(e.dataset.idel);if(confirm('Posten löschen?')){B.parties[p].items.splice(i,1);draw();}});
+    document.querySelectorAll('[data-iadd]').forEach(e=>e.onclick=()=>{B.parties[+e.dataset.iadd].items.push({id:uid(),label:'',terms:[{meterId:meters[0].id,sign:1,share:100}]});draw();});
+    document.querySelectorAll('[data-pdel]').forEach(e=>e.onclick=()=>{if(confirm('Partei „'+(B.parties[+e.dataset.pdel].name||'')+'“ löschen?')){B.parties.splice(+e.dataset.pdel,1);draw();}});
+    $('#padd').onclick=()=>{B.parties.push({id:uid(),name:'',items:[]});draw();};
+    if($('#btpl'))$('#btpl').onclick=()=>{B=billingTemplate();draw();};
+    $('#bcancel').onclick=closeLayer;
+    $('#bsave').onclick=async()=>{
+      billing=B;await kvSet('billing',billing);pushRemote({billing});closeLayer();selCat='Abrechnung';render();
+    };
+  };
+  draw();
+}
+
 function reportData(year){
   const rows=[];let total=0,anyCost=false;
   for(const c of [...CATS,'Sonstige'])for(const m of meters.filter(x=>catOf(x)===c)){
@@ -733,6 +859,7 @@ function reportHtml(year){
   if(R.anyCost)h+=`<tr class="sum"><td><b>Summe Kosten</b></td><td></td><td></td><td></td><td><b>${eur(R.total)}</b></td><td></td></tr>`;
   h+=`</tbody></table><h4>Verbrauch pro Monat</h4><table><thead><tr><th>Monat</th>${R.rows.map(r=>`<th>${esc(shortN(r.m))}<br>${esc(r.m.unit)}</th>`).join('')}</tr></thead><tbody>`;
   R.months.forEach((ym,i)=>{h+=`<tr><td>${MONTHN[i]}</td>${R.rows.map(r=>{const o=r.per[ym];return `<td>${o?(o.days<dim(ym)*0.97?'~':'')+fmtV(o.v):'–'}</td>`;}).join('')}</tr>`;});
+  if(billing&&billing.parties&&billing.parties.length)h+=`</tbody></table><h4 style="margin-top:16px">Abrechnung nach Parteien</h4>`+billingTables(year,false)+`<table><tbody>`;
   h+=`</tbody></table><div class="mut" style="font-size:11px">Der Verbrauch zwischen zwei Ablesungen ist gleichmäßig auf die Tage verteilt. ~ = Monat nur teilweise abgedeckt. Kosten = Verbrauch × Preis pro Einheit (ohne Grundgebühr).</div>`;
   return h;
 }
@@ -743,6 +870,11 @@ function reportCSV(year){
   if(R.anyCost)rows.push(['Summe Kosten','','','','',n(Math.round(R.total*100)/100),'','']);
   rows.push([]);rows.push(['Monat',...R.rows.map(r=>r.m.name+' ('+r.m.unit+')')]);
   R.months.forEach((ym,i)=>rows.push([MONTHN[i]+' '+year,...R.rows.map(r=>n(r.per[ym]&&r.per[ym].v))]));
+  for(const b of billingCalc(year)){
+    rows.push([]);rows.push(['Abrechnung: '+(b.p.name||'Partei'),'Einheit','Verbrauch '+year,'','Preis pro Einheit (€)','Kosten (€)']);
+    for(const x of b.items)rows.push([x.it.label||'Posten',x.unit,n(x.v),'',n(x.price),x.cost!=null?n(Math.round(x.cost*100)/100):'']);
+    if(b.anyCost)rows.push(['Summe','','','','',n(Math.round(b.total*100)/100)]);
+  }
   const csv=rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(';')).join('\r\n');
   download(`bericht-${year}.csv`,'\ufeff'+csv,'text/csv;charset=utf-8');
 }
@@ -775,7 +907,7 @@ function exportCSV(){
 async function exportJSON(){
   const photos={};
   for(const r of readings)if(r.photoId){const p=await getPhoto(r.photoId);if(p)photos[r.photoId]=p;}
-  download(`zaehlerstaende-backup-${today()}.json`,JSON.stringify({v:1,meters,readings,photos}),'application/json');
+  download(`zaehlerstaende-backup-${today()}.json`,JSON.stringify({v:1,meters,readings,photos,billing}),'application/json');
 }
 $('#imp').onchange=async e=>{
   const f=e.target.files[0];e.target.value='';if(!f)return;
@@ -793,6 +925,7 @@ $('#imp').onchange=async e=>{
       for(const k in photoCache)delete photoCache[k];
     }
     for(const id in (d.photos||{}))await kvSet('p_'+id,d.photos[id]);
+    if(d.billing&&(!merge||!billing)){billing=d.billing;await kvSet('billing',billing);pushRemote({billing});}
     await saveMeters();await saveReadings();closeLayer();render();
   }catch(err){alert('Die Datei ist kein gültiges Backup.');}
 };
@@ -827,6 +960,7 @@ async function syncRemote(){
       readings.push(x);changed=true;
       if(x.photoId&&d.photos&&d.photos[x.photoId])await kvSet('p_'+x.photoId,d.photos[x.photoId]);
     }
+    if(d.billing!==undefined&&(d.serverSide||!billing)&&JSON.stringify(d.billing)!==JSON.stringify(billing)){billing=d.billing;await kvSet('billing',billing);changed=true;}
     if(changed){await saveMeters();await saveReadings();if(typeof render==='function'&&meters.length)render();}
     const e=r.headers.get('ETag');if(e)await kvSet('daten_etag',e);
   }catch(e){}
@@ -838,6 +972,7 @@ async function markDeleted(ids){await kvSet('deleted',[...new Set([...(((await k
   persistent=await openDB();
   meters=(await kvGet('meters'))||null;
   readings=(await kvGet('readings'))||[];
+  billing=(await kvGet('billing'))||null;
   aiKey=(await kvGet('aikey'))||'';aiModel=(await kvGet('aimodel'))||'claude-sonnet-5-5';
   await detectLocal();
   await syncRemote();

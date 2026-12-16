@@ -60,6 +60,22 @@ async function saveData(d) {
 }
 function isId(x) { return typeof x === 'string' && x.length > 0 && x.length < 80; }
 
+// Abrechnung nach Parteien: Posten = Summe von Zählern mit Vorzeichen und Anteil in Prozent
+function cleanBilling(b) {
+  if (!b || typeof b !== 'object' || !Array.isArray(b.parties)) return null;
+  const txt = (v, n) => String(v == null ? '' : v).slice(0, n);
+  const parties = b.parties.slice(0, 8).filter(x => x && isId(x.id)).map(x => ({
+    id: x.id, name: txt(x.name, 60),
+    items: (Array.isArray(x.items) ? x.items : []).slice(0, 15).filter(i => i && isId(i.id)).map(i => {
+      const o = { id: i.id, label: txt(i.label, 60), terms: (Array.isArray(i.terms) ? i.terms : []).slice(0, 12).filter(t => t && isId(t.meterId)).map(t => ({
+        meterId: t.meterId, sign: t.sign === -1 ? -1 : 1, share: Math.max(0, Math.min(100, Number(t.share) || 0)),
+      })) };
+      if (typeof i.price === 'number' && isFinite(i.price) && i.price >= 0 && i.price < 1e6) o.price = i.price;
+      return o;
+    }),
+  }));
+  return { parties };
+}
 async function applySync(p) {
   return withLock(async () => {
     const d = await loadData();
@@ -89,6 +105,7 @@ async function applySync(p) {
     for (const [id, url] of Object.entries(p.photos || {})) {
       if (isId(id) && typeof url === 'string' && url.startsWith('data:image/')) d.photos[id] = url;
     }
+    if (p.billing !== undefined) d.billing = cleanBilling(p.billing);
     // Fotos ohne Eintrag aufräumen
     const used = new Set(d.readings.map(r => r.photoId).filter(Boolean));
     for (const id of Object.keys(d.photos)) if (!used.has(id)) delete d.photos[id];
