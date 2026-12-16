@@ -334,15 +334,55 @@ function getSecret() {
   return SECRET;
 }
 // Der Schlüssel hängt am Passwort: wer das Passwort ändert, meldet alle Geräte ab.
-const sig = v => crypto.createHmac('sha256', getSecret() + '|' + crypto.createHash('sha256').update(APP_PASSWORD).digest('hex')).update(v).digest('base64url');
-const makeSession = () => { const p = String(Date.now() + SESSION_DAYS * 864e5); return p + '.' + sig(p); };
-function checkSession(cookie) {
-  if (!cookie) return false;
-  const [p, v] = cookie.split('.');
-  if (!p || !v) return false;
-  const a = Buffer.from(v), b = Buffer.from(sig(p));
-  return a.length === b.length && crypto.timingSafeEqual(a, b) && Number(p) > Date.now();
+// ---- Benutzer: der Verwalter kommt aus der Compose-Datei (ADMIN_USER + APP_PASSWORD), weitere Benutzer verwaltet er in der App.
+const ADMIN_USER = (process.env.ADMIN_USER || 'admin').trim().toLowerCase();
+const USERS_FILE = process.env.USERS_FILE || path.join(path.dirname(DATA_FILE), 'users.json');
+const NAME_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/;
+const MIN_PW = 10;
+let users = [];
+function loadUsers() {
+  try { users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (e) { users = []; }
+  if (!Array.isArray(users)) users = [];
 }
+function saveUsers() {
+  fs.mkdirSync(path.dirname(USERS_FILE), { recursive: true });
+  const tmp = USERS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(users), { mode: 0o600 });
+  fs.renameSync(tmp, USERS_FILE);
+}
+function hashPw(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return { salt, hash: crypto.scryptSync(pw, salt, 64).toString('hex') };
+}
+function verifyPw(pw, u) {
+  const a = crypto.scryptSync(pw, u.salt, 64), b = Buffer.from(u.hash, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const DUMMY = hashPw('dummy-password-for-timing');
+const adminFp = () => crypto.createHash('sha256').update(APP_PASSWORD).digest('hex').slice(0, 16);
+const userFp = u => (u.id === 'admin' ? adminFp() : u.hash.slice(0, 16));
+const sig = v => crypto.createHmac('sha256', getSecret()).update(v).digest('base64url');
+// Cookie: Ablauf.Benutzer-ID.Signatur. Die Signatur enthält einen Fingerabdruck des Passworts: Passwort geändert = Sitzung ungültig.
+function makeSession(u) {
+  const exp = String(Date.now() + SESSION_DAYS * 864e5);
+  return `${exp}.${u.id}.${sig(`${exp}.${u.id}.${userFp(u)}`)}`;
+}
+function findUserById(id) {
+  if (id === 'admin') return { id: 'admin', name: ADMIN_USER, admin: true };
+  const u = users.find(x => x.id === id);
+  return u ? { ...u, admin: false } : null;
+}
+function checkSession(cookie) {
+  if (!cookie) return null;
+  const [exp, uid, v] = cookie.split('.');
+  if (!exp || !uid || !v || !(Number(exp) > Date.now())) return null;
+  const u = findUserById(uid);
+  if (!u) return null; // Benutzer gelöscht
+  const a = Buffer.from(v), b = Buffer.from(sig(`${exp}.${uid}.${userFp(u)}`));
+  return a.length === b.length && crypto.timingSafeEqual(a, b) ? u : null;
+}
+const sessionCookie = (req, u) => `zs_session=${makeSession(u)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${isHttps(req) ? '; Secure' : ''}`;
+const publicUser = u => ({ id: u.id, name: u.name, created: u.created });
 function getCookie(req, name) {
   for (const part of (req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
@@ -366,10 +406,10 @@ const LOGIN_PAGE = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><
 form{background:#fff;padding:26px;border-radius:16px;box-shadow:0 2px 14px #0002;width:min(340px,90vw)}h1{font-size:20px;margin:0 0 16px}
 input,button{width:100%;box-sizing:border-box;font-size:17px;padding:12px;border-radius:10px;border:1px solid #bbb;margin-top:10px}
 button{background:#2563eb;color:#fff;border:0;font-weight:600}#e{color:#c00;font-size:14px;min-height:18px;margin-top:8px}</style></head>
-<body><form id="f"><h1>📟 Zählerstände</h1><input type="password" id="p" placeholder="Passwort" autocomplete="current-password" autofocus required>
+<body><form id="f"><h1>📟 Zählerstände</h1><input type="text" id="u" placeholder="Benutzername" autocomplete="username" autocapitalize="none" autocorrect="off" autofocus required><input type="password" id="p" placeholder="Passwort" autocomplete="current-password" required>
 <button>Anmelden</button><div id="e"></div></form>
 <script>document.getElementById('f').onsubmit=async function(ev){ev.preventDefault();var e=document.getElementById('e');e.textContent='';
-try{var r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:document.getElementById('p').value})});
+try{var r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({user:document.getElementById('u').value,password:document.getElementById('p').value})});
 var j=await r.json().catch(function(){return {}});if(r.ok){location.href='/';}else{e.textContent=j.error||'Fehler';}}catch(x){e.textContent='Keine Verbindung';}};</script></body></html>`;
 
 const server = http.createServer(async (req, res) => {
@@ -390,7 +430,9 @@ const server = http.createServer(async (req, res) => {
         if (!ok) return send(res, 403, { error: 'Anfrage von fremder Seite abgelehnt' });
       }
       const isLogin = (url.pathname === '/login' && req.method === 'GET') || (url.pathname === '/api/login' && req.method === 'POST') || (url.pathname === '/api/logout' && req.method === 'POST');
-      if (!isLogin && !checkSession(getCookie(req, 'zs_session'))) {
+      const sess = checkSession(getCookie(req, 'zs_session'));
+      req.user = sess;
+      if (!isLogin && !sess) {
         if (req.method === 'GET' && !url.pathname.startsWith('/api/') && url.pathname !== '/daten.json') {
           res.writeHead(302, { location: '/login', 'cache-control': 'no-store' });
           return res.end();
@@ -410,20 +452,77 @@ const server = http.createServer(async (req, res) => {
         return send(res, 429, { error: 'Zu viele Versuche. Bitte in ' + Math.ceil(wait / 60) + ' Min. erneut probieren.' }, { 'retry-after': String(wait) });
       }
       const p = JSON.parse(await readBody(req, 4096));
-      if (!safeEq(String(p.password || ''), APP_PASSWORD)) {
+      const uname = String(p.user || '').trim().toLowerCase();
+      const pw = String(p.password || '');
+      let account = null;
+      if (uname === ADMIN_USER) {
+        if (safeEq(pw, APP_PASSWORD)) account = { id: 'admin', name: ADMIN_USER, admin: true };
+      } else {
+        const u = users.find(x => x.name === uname);
+        const ok = verifyPw(pw, u || DUMMY); // immer rechnen, damit man nicht erkennt, ob es den Namen gibt
+        if (u && ok) account = { ...u, admin: false };
+      }
+      if (!account) {
         st.fails++;
         if (st.fails >= 5) st.until = Date.now() + Math.min(15 * 60e3 * 2 ** (st.fails - 5), 24 * 3600e3);
         attempts.set(ip, st);
-        console.warn(`[${new Date().toLocaleString('de-DE')}] Falsches Passwort von ${ip} (Versuch ${st.fails})`);
+        console.warn(`[${new Date().toLocaleString('de-DE')}] Anmeldung fehlgeschlagen von ${ip} (Versuch ${st.fails})`);
         await sleep(600);
-        return send(res, 401, { error: 'Passwort falsch' });
+        return send(res, 401, { error: 'Benutzername oder Passwort falsch' });
       }
       attempts.delete(ip);
-      const cookie = `zs_session=${makeSession()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${isHttps(req) ? '; Secure' : ''}`;
-      return send(res, 200, { ok: true }, { 'set-cookie': cookie });
+      console.log(`[${new Date().toLocaleString('de-DE')}] Angemeldet: ${account.name} (${ip})`);
+      return send(res, 200, { ok: true }, { 'set-cookie': sessionCookie(req, account) });
     }
     if (req.method === 'POST' && url.pathname === '/api/logout') {
       return send(res, 200, { ok: true }, { 'set-cookie': `zs_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${isHttps(req) ? '; Secure' : ''}` });
+    }
+    if (url.pathname === '/api/me' && req.method === 'GET') {
+      return send(res, 200, { name: req.user ? req.user.name : '', admin: !!(req.user && req.user.admin) });
+    }
+    if (url.pathname === '/api/me/password' && req.method === 'POST') {
+      if (!req.user || req.user.admin) return send(res, 400, { error: 'Das Passwort des Verwalters wird in der Compose-Datei geändert.' });
+      const p = JSON.parse(await readBody(req, 4096));
+      const u = users.find(x => x.id === req.user.id);
+      if (!u || !verifyPw(String(p.old || ''), u)) { await sleep(600); return send(res, 400, { error: 'Das alte Passwort stimmt nicht.' }); }
+      const np = String(p.new || '');
+      if (np.length < MIN_PW) return send(res, 400, { error: `Das neue Passwort braucht mindestens ${MIN_PW} Zeichen.` });
+      Object.assign(u, hashPw(np)); saveUsers();
+      console.log(`[${new Date().toLocaleString('de-DE')}] Passwort geändert: ${u.name}`);
+      return send(res, 200, { ok: true }, { 'set-cookie': sessionCookie(req, u) });
+    }
+    if (url.pathname.startsWith('/api/users')) {
+      if (!AUTH_ON) return send(res, 400, { error: 'Anmeldung ist nicht aktiv (APP_PASSWORD fehlt).' });
+      if (!req.user || !req.user.admin) return send(res, 403, { error: 'Nur der Verwalter darf Benutzer verwalten.' });
+      if (url.pathname === '/api/users' && req.method === 'GET') return send(res, 200, { users: users.map(publicUser) });
+      if (url.pathname === '/api/users' && req.method === 'POST') {
+        const p = JSON.parse(await readBody(req, 4096));
+        const name = String(p.name || '').trim().toLowerCase(), pw = String(p.password || '');
+        if (!NAME_RE.test(name)) return send(res, 400, { error: 'Der Name darf 2 bis 32 Zeichen haben: Kleinbuchstaben, Ziffern, Punkt, Strich, Unterstrich.' });
+        if (name === ADMIN_USER || users.some(x => x.name === name)) return send(res, 400, { error: 'Diesen Namen gibt es schon.' });
+        if (pw.length < MIN_PW) return send(res, 400, { error: `Das Passwort braucht mindestens ${MIN_PW} Zeichen.` });
+        if (users.length >= 20) return send(res, 400, { error: 'Es sind höchstens 20 Benutzer möglich.' });
+        const u = { id: crypto.randomBytes(8).toString('hex'), name, created: Date.now(), ...hashPw(pw) };
+        users.push(u); saveUsers();
+        console.log(`[${new Date().toLocaleString('de-DE')}] Benutzer angelegt: ${name} (von ${req.user.name})`);
+        return send(res, 200, { ok: true, user: publicUser(u) });
+      }
+      const um = url.pathname.match(/^\/api\/users\/([a-f0-9]+)(\/password)?$/);
+      const u = um && users.find(x => x.id === um[1]);
+      if (!um || !u) return send(res, 404, { error: 'Benutzer nicht gefunden' });
+      if (req.method === 'DELETE' && !um[2]) {
+        users = users.filter(x => x !== u); saveUsers();
+        console.log(`[${new Date().toLocaleString('de-DE')}] Benutzer gelöscht: ${u.name} (von ${req.user.name})`);
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && um[2]) {
+        const pw = String((JSON.parse(await readBody(req, 4096))).password || '');
+        if (pw.length < MIN_PW) return send(res, 400, { error: `Das Passwort braucht mindestens ${MIN_PW} Zeichen.` });
+        Object.assign(u, hashPw(pw)); saveUsers();
+        console.log(`[${new Date().toLocaleString('de-DE')}] Passwort zurückgesetzt: ${u.name} (von ${req.user.name})`);
+        return send(res, 200, { ok: true });
+      }
+      return send(res, 405, { error: 'Nicht erlaubt' });
     }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       return send(res, 200, await fsp.readFile(path.join(DIR, 'index.html')), { 'content-type': 'text/html; charset=utf-8' });
@@ -495,13 +594,14 @@ if (APP_PASSWORD === 'HIER-PASSWORT-EINTRAGEN') {
   process.exit(1);
 }
 loadJobs();
+loadUsers();
 server.requestTimeout = 0; // lokale Modelle dürfen länger rechnen
 server.listen(PORT, HOST, async () => {
   const st = await ollamaStatus();
   console.log(`Zählerstand-Server läuft auf Port ${PORT}`);
   if (!AUTH_ON) console.warn('ACHTUNG: Kein Passwort gesetzt (APP_PASSWORD). Nur im Heimnetz betreiben, NICHT ins Internet stellen!');
   else if (APP_PASSWORD.length < 12) console.warn('ACHTUNG: Das Passwort ist kürzer als 12 Zeichen – für den Zugriff aus dem Internet zu schwach.');
-  else console.log('Passwortschutz: an');
+  else console.log(`Passwortschutz: an · Verwalter: ${ADMIN_USER} · weitere Benutzer: ${users.length}`);
   if (jobs.some(j => j.status === 'pending')) { console.log('Offene Aufträge in der Warteschlange: ' + jobs.filter(j => j.status === 'pending').length); runWorker(); }
   console.log(`Daten: ${DATA_FILE}`);
   console.log(`Erkennung: ${ENGINE} · Ollama ${st.running ? (st.modelInstalled ? 'bereit (' + st.model + ' @ ' + st.url + ')' : 'läuft, aber Modell ' + st.model + ' fehlt') : 'derzeit nicht erreichbar – Rückfall Tesseract'} · Adressen: ${OLLAMA_URLS.join(', ')}`);
