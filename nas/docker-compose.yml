@@ -21,6 +21,8 @@ services:
       - -c
       - |
         apk add --no-cache curl tesseract-ocr tesseract-ocr-data-eng >/dev/null 2>&1
+        # ImageMagick: Fotos richtig drehen und Zähler vergrößert ausschneiden (ohne dieses Paket läuft alles weiter, nur mit weniger Treffern)
+        apk add --no-cache imagemagick imagemagick-jpeg >/dev/null 2>&1 || apk add --no-cache imagemagick >/dev/null 2>&1 || true
         dl() { curl -fsSL --retry 3 "$$BASE/$$1" -o /tmp/dl.tmp && mv /tmp/dl.tmp "$$2"; }
         dl nas/server.js server.js || echo "Hinweis: server.js konnte nicht geladen werden"
         dl index.html index.html || echo "Hinweis: index.html konnte nicht geladen werden"
