@@ -312,6 +312,96 @@ async function runWorker() {
     }
   } finally { working = false; }
 }
+
+/* ------------------------------------------------------------------ Foto-Ordner beobachten */
+// Sucht in einem (nur lesend eingebundenen) Foto-Ordner nach Zählerfotos. Vorfilter: Texterkennung findet eine bekannte Seriennummer.
+// Treffer kommen als Auftrag in die normale Warteschlange und erscheinen später in der Prüfliste.
+const PHOTO_DIR = process.env.PHOTO_DIR || '';
+const PHOTO_SINCE = /^\d{4}-\d\d-\d\d$/.test(process.env.PHOTO_SINCE || '') ? process.env.PHOTO_SINCE : '2025-01-01';
+const PHOTO_SCAN_MIN = Math.max(1, parseInt(process.env.PHOTO_SCAN_MIN || '10', 10));
+const SCAN_FILE = process.env.SCAN_FILE || path.join(path.dirname(DATA_FILE), 'fotoscan.json');
+const scan = { enabled: !!PHOTO_DIR, running: false, total: 0, remaining: 0, checked: 0, hits: 0, errors: 0, lastRun: null, current: '' };
+let scanState = { done: {} };
+try { scanState = JSON.parse(fs.readFileSync(SCAN_FILE, 'utf8')); if (!scanState.done) scanState = { done: {} }; } catch (e) {}
+scan.checked = Object.keys(scanState.done).length;
+scan.hits = Object.values(scanState.done).filter(x => x === 1).length;
+async function saveScan() {
+  await fsp.mkdir(path.dirname(SCAN_FILE), { recursive: true });
+  const tmp = SCAN_FILE + '.tmp';
+  await fsp.writeFile(tmp, JSON.stringify(scanState));
+  await fsp.rename(tmp, SCAN_FILE);
+}
+async function listPhotos(dir, rel, out) {
+  let ents;
+  try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch (e) { return; }
+  for (const e of ents) {
+    if (e.name.startsWith('@') || e.name.startsWith('.') || e.name === 'Thumbs.db') continue; // QNAP-Systemordner (@Recycle, @Recently-Snapshot …)
+    const r = rel ? rel + '/' + e.name : e.name;
+    if (e.isDirectory()) await listPhotos(path.join(dir, e.name), r, out);
+    else if (/\.(jpe?g)$/i.test(e.name)) {
+      const m = e.name.match(/^(\d{4})-(\d\d)-(\d\d)/);
+      let date = m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+      if (!date) { try { date = (await fsp.stat(path.join(dir, e.name))).mtime.toISOString().slice(0, 10); } catch (er) { continue; } }
+      if (date >= PHOTO_SINCE) out.push({ rel: r, date });
+    }
+  }
+}
+function niceTesseract(file) {
+  return new Promise((resolve, reject) => {
+    execFile('nice', ['-n', '19', 'tesseract', file, 'stdout', '--psm', '11', '-l', 'eng'], { timeout: 180000, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, OMP_THREAD_LIMIT: '1' } }, (err, stdout) => err ? reject(err) : resolve(stdout));
+  });
+}
+// Seriennummer im Text, ein verlesenes Zeichen wird toleriert
+function hasSerial(flat, s) {
+  if (s.length < 7) return flat.includes(s);
+  for (let i = 0; i + s.length <= flat.length; i++) {
+    let bad = 0;
+    for (let k = 0; k < s.length && bad < 2; k++) if (flat[i + k] !== s[k]) bad++;
+    if (bad < 2) return true;
+  }
+  return false;
+}
+async function scanPhotos() {
+  if (!PHOTO_DIR || scan.running) return;
+  scan.running = true;
+  try {
+    const all = [];
+    await listPhotos(PHOTO_DIR, '', all);
+    const todo = all.filter(f => !(f.rel in scanState.done)).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // neueste zuerst
+    scan.total = all.length; scan.remaining = todo.length;
+    if (todo.length) console.log(`[${new Date().toLocaleString('de-DE')}] Foto-Ordner: ${all.length} Fotos ab ${PHOTO_SINCE}, davon ${todo.length} noch ungeprüft`);
+    const d = await loadData();
+    const serials = d.meters.map(m => serialDigits(m.name)).filter(x => x.length >= 6);
+    let n = 0;
+    for (const f of todo) {
+      scan.current = f.rel;
+      try {
+        const file = path.join(PHOTO_DIR, f.rel);
+        const text = await niceTesseract(file);
+        const flat = text.replace(/[\s.,]/g, '');
+        const hit = serials.some(sv => hasSerial(flat, sv));
+        if (hit) {
+          const buf = await fsp.readFile(file);
+          const j = { id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), date: f.date, status: 'pending', created: Date.now(), image: 'data:image/jpeg;base64,' + buf.toString('base64'), source: f.rel };
+          jobs.push(j); await saveJobs(); runWorker();
+          scan.hits++;
+          console.log(`[${new Date().toLocaleString('de-DE')}] Zählerfoto gefunden: ${f.rel}`);
+        }
+        scanState.done[f.rel] = hit ? 1 : 0;
+        scan.checked++;
+      } catch (e) {
+        if (e.code === 'ENOENT' && /tesseract/.test(e.message || '')) { console.warn('Foto-Ordner: Tesseract fehlt'); break; }
+        scanState.done[f.rel] = 2; scan.errors++; // nicht endlos wiederholen
+      }
+      scan.remaining--;
+      if (++n % 20 === 0) await saveScan();
+    }
+    await saveScan();
+    scan.current = ''; scan.lastRun = Date.now();
+  } catch (e) {
+    console.warn('Foto-Ordner:', e.message);
+  } finally { scan.running = false; }
+}
 const jobInfo = j => ({ id: j.id, date: j.date, status: j.status, created: j.created, engine: j.engine, error: j.error, count: Array.isArray(j.readings) ? j.readings.length : 0 });
 
 /* ------------------------------------------------------------------ Anmeldung */
@@ -539,7 +629,7 @@ const server = http.createServer(async (req, res) => {
       const o = await ollamaStatus();
       let tess = false;
       await new Promise(r => execFile('tesseract', ['--version'], err => { tess = !err; r(); }));
-      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON });
+      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON, fotoscan: scan.enabled ? { since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
     }
     if (req.method === 'POST' && url.pathname === '/api/erkennen') {
       const p = JSON.parse(await readBody(req));
@@ -604,5 +694,9 @@ server.listen(PORT, HOST, async () => {
   else console.log(`Passwortschutz: an · Verwalter: ${ADMIN_USER} · weitere Benutzer: ${users.length}`);
   if (jobs.some(j => j.status === 'pending')) { console.log('Offene Aufträge in der Warteschlange: ' + jobs.filter(j => j.status === 'pending').length); runWorker(); }
   console.log(`Daten: ${DATA_FILE}`);
+  if (PHOTO_DIR) {
+    console.log(`Foto-Ordner: ${PHOTO_DIR} (ab ${PHOTO_SINCE}, Suche alle ${PHOTO_SCAN_MIN} Min.)`);
+    setTimeout(scanPhotos, 20000); setInterval(scanPhotos, PHOTO_SCAN_MIN * 60e3);
+  }
   console.log(`Erkennung: ${ENGINE} · Ollama ${st.running ? (st.modelInstalled ? 'bereit (' + st.model + ' @ ' + st.url + ')' : 'läuft, aber Modell ' + st.model + ' fehlt') : 'derzeit nicht erreichbar – Rückfall Tesseract'} · Adressen: ${OLLAMA_URLS.join(', ')}`);
 });
