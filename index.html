@@ -53,7 +53,7 @@ tr.row{cursor:pointer}
 @media(min-width:600px){.modal{align-items:center}.modal .box{border-radius:18px}}
 .modal h3{margin:0 0 10px;font-size:18px}
 label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
-input[type=text],input[type=date],input[type=number],select,textarea{width:100%;font:inherit;font-size:17px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--txt)}
+input[type=text],input[type=password],input[type=date],input[type=number],select,textarea{width:100%;font:inherit;font-size:17px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--txt)}
 .photo{width:100%;max-height:46vh;object-fit:contain;background:#000;border-radius:10px;display:block}
 .row2{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
 .row2 .btn{flex:1;min-width:110px}
@@ -313,14 +313,62 @@ $('#fab').onclick=()=>$('#file').click();
 /* ---------- Foto-Import mit automatischer Erkennung ---------- */
 let aiKey='',aiModel='claude-sonnet-5-5',formTok=0;
 /* Lokaler Server (zaehler-server auf dem NAS): erkennt Fotos kostenlos und speichert die Daten zentral */
-let localMode=false,localInfo=null;
+let localMode=false,localInfo=null,me=null;
 async function detectLocal(){
   try{
     const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),2500);
     const r=await fetch('api/status',{cache:'no-store',signal:ctl.signal});clearTimeout(t);
     if(!r.ok)return;
     const j=await r.json();if(j&&j.ok){localMode=true;localInfo=j;}
+    if(localMode&&localInfo.auth){try{const m=await fetch('api/me',{cache:'no-store'});if(m.ok)me=await m.json();}catch(e){}}
   }catch(e){}
+}
+async function userApi(method,url,body){
+  const r=await fetch(url,{method,headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  let j=null;try{j=await r.json();}catch(e){}
+  if(r.status===401){location.reload();throw new Error('Nicht angemeldet');}
+  if(!r.ok)throw new Error((j&&j.error)||('Fehler '+r.status));
+  return j;
+}
+function suggestPw(){
+  const al='abcdefghjkmnpqrstuvwxyz23456789',b=new Uint8Array(16);crypto.getRandomValues(b);
+  const c=Array.from(b,x=>al[x%al.length]);
+  return [c.slice(0,4),c.slice(4,8),c.slice(8,12),c.slice(12,16)].map(g=>g.join('')).join('-');
+}
+async function usersDialog(){
+  let list=[];
+  try{list=(await userApi('GET','api/users')).users;}catch(e){alert(e.message);return;}
+  layer(`<h3>👥 Benutzer</h3>
+    <div class="mut" style="font-size:13px;margin-bottom:8px">Alle Benutzer sehen und bearbeiten dieselben Zähler und Stände. Du (${esc(me.name)}) bist der Verwalter. Namen und Passwörter gibst du persönlich weiter, nicht per Chat in einer Gruppe.</div>
+    ${list.length?list.map(u=>`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0"><b>${esc(u.name)}</b><span style="display:flex;gap:6px"><button class="btn sm" data-pw="${esc(u.id)}" data-n="${esc(u.name)}">Passwort</button><button class="btn sm danger" data-del="${esc(u.id)}" data-n="${esc(u.name)}">Löschen</button></span></div>`).join(''):'<div class="mut">Noch keine weiteren Benutzer.</div>'}
+    <h4 style="margin:16px 0 6px">Neuer Benutzer</h4>
+    <input type="text" id="unew" placeholder="Name, z. B. anna" autocapitalize="none" autocorrect="off" autocomplete="off">
+    <input type="text" id="upw" placeholder="Passwort (mind. 10 Zeichen)" autocapitalize="none" autocorrect="off" autocomplete="off" style="margin-top:6px">
+    <div class="row2"><button class="btn" id="ugen">Passwort vorschlagen</button><button class="btn pri" id="uadd">Anlegen</button></div>
+    <div class="row2"><button class="btn" id="uclose">Schließen</button></div>`);
+  $('#uclose').onclick=closeLayer;
+  $('#ugen').onclick=()=>{$('#upw').value=suggestPw();};
+  $('#uadd').onclick=async()=>{
+    const name=$('#unew').value.trim().toLowerCase(),pw=$('#upw').value;
+    try{await userApi('POST','api/users',{name,password:pw});}catch(e){alert(e.message);return;}
+    alert('Benutzer angelegt.\n\nName: '+name+'\nPasswort: '+pw+'\n\nGib beides persönlich weiter. Das Passwort wird nicht noch einmal angezeigt.');
+    usersDialog();
+  };
+  document.querySelectorAll('[data-pw]').forEach(b=>b.onclick=async()=>{
+    const pw=prompt('Neues Passwort für '+b.dataset.n+' (mind. 10 Zeichen). Vorschlag: '+suggestPw(),'');
+    if(!pw)return;
+    try{await userApi('POST','api/users/'+b.dataset.pw+'/password',{password:pw});alert('Passwort für '+b.dataset.n+' geändert. Er/sie ist damit überall abgemeldet.');}catch(e){alert(e.message);}
+  });
+  document.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+    if(!confirm(b.dataset.n+' wirklich löschen? Die erfassten Zählerstände bleiben erhalten.'))return;
+    try{await userApi('DELETE','api/users/'+b.dataset.del);}catch(e){alert(e.message);return;}
+    usersDialog();
+  });
+}
+async function ownPwDialog(){
+  const old=prompt('Dein aktuelles Passwort:');if(!old)return;
+  const nw=prompt('Neues Passwort (mind. 10 Zeichen):');if(!nw)return;
+  try{await userApi('POST','api/me/password',{old,new:nw});alert('Passwort geändert.');}catch(e){alert(e.message);}
 }
 async function pushRemote(p){
   if(!localMode)return;
@@ -606,10 +654,14 @@ $('#btnData').onclick=()=>{
     <button class="btn" id="xcsv">📄 Tabelle als CSV (Excel) exportieren</button>
     <button class="btn" id="xjson">💾 Komplett-Backup inkl. Fotos (JSON)</button>
     <button class="btn" id="ijson">📥 Backup einspielen (ersetzt alles)</button>
-    ${localMode&&localInfo&&localInfo.auth?'<button class="btn" id="xlogout">🔒 Abmelden</button>':''}
+    ${me&&me.admin?'<button class="btn" id="xusers">👥 Benutzer verwalten</button>':''}
+    ${me&&me.name&&!me.admin?'<button class="btn" id="xpw">🔑 Mein Passwort ändern</button>':''}
+    ${localMode&&localInfo&&localInfo.auth?'<button class="btn" id="xlogout">🔒 Abmelden'+(me&&me.name?' ('+esc(me.name)+')':'')+'</button>':''}
     <button class="btn" id="xclose">Schließen</button></div>
     <div class="mut" style="font-size:13px;margin-top:10px">${localMode?'Die Daten liegen zentral auf deinem NAS und sind auf allen Geräten gleich. Ein Backup ab und zu ist trotzdem sinnvoll.':'Alle Daten liegen nur in diesem Browser. Ein Backup ab und zu ist sinnvoll.'}</div>`);
   $('#xclose').onclick=closeLayer;
+  if($('#xusers'))$('#xusers').onclick=usersDialog;
+  if($('#xpw'))$('#xpw').onclick=ownPwDialog;
   if($('#xlogout'))$('#xlogout').onclick=async()=>{try{await fetch('api/logout',{method:'POST'});}catch(e){}location.href='login';};
   $('#xai').onclick=aiDialog;
   $('#xcsv').onclick=exportCSV;

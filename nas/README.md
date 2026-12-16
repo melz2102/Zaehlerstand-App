@@ -19,7 +19,9 @@ Beim Start lädt der Server-Container `server.js` und `index.html` aus diesem Re
 - Im Compose steht `APP_PASSWORD`. Ist es gesetzt, verlangt der Server überall eine Anmeldung (Login-Seite, Sitzung 30 Tage, Cookie `HttpOnly`/`SameSite=Strict`). Nach 5 falschen Versuchen wird die Adresse 15 Minuten gesperrt, danach länger. Schreibende Anfragen von fremden Webseiten werden abgelehnt.
 - **Ohne HTTPS nie ins Internet stellen.** Das Passwort würde sonst unverschlüsselt übertragen. Zugriff nur über VPN oder über einen Tunnel/Reverse-Proxy mit HTTPS.
 - Steht ein Proxy davor: `TRUST_PROXY: "1"` und die Port-Zeile auf `127.0.0.1:3000:3000` ändern, damit der Proxy die einzige Tür ist.
-- Passwort ändern = alle Geräte werden abgemeldet.
+- Anmeldung mit Benutzername und Passwort. Der Verwalter (`ADMIN_USER`, Passwort `APP_PASSWORD`) legt in der App unter Daten → Benutzer verwalten weitere Benutzer an. Alle haben die gleichen Rechte, nur der Verwalter verwaltet Benutzer.
+- Passwörter der Benutzer liegen nur als scrypt-Hash in `daten/users.json`. Ändert sich ein Passwort, werden dessen Sitzungen ungültig.
+- Passwort des Verwalters ändern = der Verwalter wird überall abgemeldet.
 - Fertige Variante mit Caddy als HTTPS-Proxy: `docker-compose-internet.yml` (Domain = MyFRITZ!-Adresse; FRITZ!Box leitet extern 80 → NAS 8180 und extern 443 → NAS 8543 weiter).
 
 ## Aktualisieren

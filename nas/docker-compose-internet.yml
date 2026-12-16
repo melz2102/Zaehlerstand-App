@@ -46,6 +46,7 @@ services:
       ENGINE: "auto"
       # Passwortschutz (Pflicht, sobald der Dienst aus dem Internet erreichbar sein soll): mindestens 12 Zeichen, nirgends sonst verwenden
       APP_PASSWORD: "HIER-PASSWORT-EINTRAGEN"
+      ADMIN_USER: "admin"          # Benutzername des Verwalters (du). Weitere Benutzer legst du in der App an.
       # "1" = der Proxy (Caddy) steht davor und meldet die echte Besucher-Adresse
       TRUST_PROXY: "1"
     restart: unless-stopped
