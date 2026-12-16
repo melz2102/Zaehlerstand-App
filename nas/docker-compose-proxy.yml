@@ -16,9 +16,10 @@ services:
       - -c
       - |
         F=/tmp/Caddyfile
-        # Weiterleitung an mehrere Wege: Caddy nimmt den ersten, der antwortet
+        # Weiterleitung an mehrere Wege: Caddy nimmt den ersten, der antwortet.
+        # Bei der Baustelle wird das Proxy-Passwort (Authorization) NICHT an die App weitergegeben, sonst stört es deren eigene Anmeldung.
         # (1. Containername im gemeinsamen Netz, 2. NAS-Adresse, 3. NAS über die Docker-Brücke)
-        up() { printf '  reverse_proxy %s {\n    lb_policy first\n    lb_try_duration 5s\n    fail_duration 30s\n  }\n' "$$1"; }
+        up() { printf '  reverse_proxy %s {\n    lb_policy first\n    lb_try_duration 5s\n    fail_duration 30s\n%b  }\n' "$$1" "$$2"; }
         : > $$F
         if [ -n "$$ZAEHLER_DOMAIN" ]; then
           { printf '%s {\n  encode gzip\n  request_body {\n    max_size 40MB\n  }\n' "$$ZAEHLER_DOMAIN"
@@ -37,7 +38,7 @@ services:
             HIER*|"") printf '\n%s {\n  respond "Gesperrt: In der Compose-Datei des Proxys bei BAU_PASSWORT ein Passwort eintragen." 503\n}\n' "$$BAU_DOMAIN" >> $$F ;;
             AUS) { printf '\n%s {\n  encode gzip\n' "$$BAU_DOMAIN"; up "$$BAU_CONTAINER $$NAS_IP:$$BAU_PORT host.docker.internal:$$BAU_PORT"; printf '}\n'; } >> $$F ;;
             *) H=$$(caddy hash-password --plaintext "$$BAU_PASSWORT")
-               { printf '\n%s {\n  encode gzip\n  basic_auth {\n    %s %s\n  }\n' "$$BAU_DOMAIN" "$$BAU_USER" "$$H"; up "$$BAU_CONTAINER $$NAS_IP:$$BAU_PORT host.docker.internal:$$BAU_PORT"; printf '}\n'; } >> $$F ;;
+               { printf '\n%s {\n  encode gzip\n  basic_auth {\n    %s %s\n  }\n' "$$BAU_DOMAIN" "$$BAU_USER" "$$H"; up "$$BAU_CONTAINER $$NAS_IP:$$BAU_PORT host.docker.internal:$$BAU_PORT" '    header_up -Authorization\n'; printf '}\n'; } >> $$F ;;
           esac
         fi
         caddy fmt --overwrite $$F >/dev/null 2>&1 || true
