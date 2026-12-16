@@ -31,9 +31,9 @@ services:
     volumes:
       - zaehler_app:/app
       # Foto-Ordner vom Handy, nur lesend (:ro). Der Server verändert hier nie etwas. Pfad ggf. anpassen.
-      - /share/Privat/Foto_Upload/Iphone:/fotos:ro
-      # Tägliche Sicherung der Daten in diesen NAS-Ordner (vorher in File Station anlegen). Er sollte in deiner NAS-Sicherung enthalten sein.
-      - /share/Privat/Zaehler-Backup:/backup
+      - /share/Foto_Upload/Iphone:/fotos:ro
+      # Tägliche Sicherung der Daten in diesen NAS-Ordner (vorher in File Station anlegen; Pfad = /share/<Freigabename>/<Ordner>, nicht der Volume-Name). Er sollte in deiner NAS-Sicherung enthalten sein.
+      - /share/Foto_Upload/Zaehler-Backup:/backup
     depends_on:
       - ollama
     environment:
