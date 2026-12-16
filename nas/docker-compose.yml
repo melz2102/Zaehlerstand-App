@@ -32,6 +32,8 @@ services:
       - zaehler_app:/app
       # Foto-Ordner vom Handy, nur lesend (:ro). Der Server verändert hier nie etwas. Pfad ggf. anpassen.
       - /share/Privat/Foto_Upload/Iphone:/fotos:ro
+      # Tägliche Sicherung der Daten in diesen NAS-Ordner (vorher in File Station anlegen). Er sollte in deiner NAS-Sicherung enthalten sein.
+      - /share/Privat/Zaehler-Backup:/backup
     depends_on:
       - ollama
     environment:
@@ -49,6 +51,12 @@ services:
       PHOTO_DIR: "/fotos"
       PHOTO_SINCE: "2025-01-01"
       PHOTO_SCAN_MIN: "10"
+      # Tägliche Sicherung (die letzten 30 Tage bleiben erhalten)
+      BACKUP_DIR: "/backup"
+      # Erinnerung aufs Handy, wenn am 1. und 5. des Monats noch keine Zählerstände erfasst sind (kostenlos über die App "ntfy").
+      # Zum Einschalten die Raute entfernen und das Thema durch einen langen, selbst ausgedachten Namen ersetzen. Das Thema ist wie ein Passwort.
+      # NTFY_URL: "https://ntfy.sh/zaehler-HIER-EIGENEN-LANGEN-NAMEN"
+      # PUBLIC_URL: "https://kevinmelzer.de"
       # Nur auf "1" setzen, wenn ein Reverse-Proxy oder Tunnel mit HTTPS davorsteht (und dann Port-Zeile unten auf "127.0.0.1:3000:3000" ändern)
       TRUST_PROXY: "0"
     restart: unless-stopped

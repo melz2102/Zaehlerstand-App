@@ -77,6 +77,7 @@ async function applySync(p) {
       if (!m || !isId(m.id)) continue;
       const i = d.meters.findIndex(x => x.id === m.id);
       const clean = { id: m.id, name: String(m.name || '').slice(0, 200), unit: String(m.unit || '').slice(0, 20) };
+      if (typeof m.price === 'number' && isFinite(m.price) && m.price >= 0 && m.price < 1e6) clean.price = m.price;
       if (i >= 0) d.meters[i] = clean; else d.meters.push(clean);
     }
     for (const r of (p.readings || [])) {
@@ -402,6 +403,72 @@ async function scanPhotos() {
     console.warn('Foto-Ordner:', e.message);
   } finally { scan.running = false; }
 }
+
+/* ------------------------------------------------------------------ Sicherung + Erinnerung */
+const BACKUP_DIR = process.env.BACKUP_DIR || '';
+const BACKUP_KEEP = Math.max(1, parseInt(process.env.BACKUP_KEEP || '30', 10));
+const NTFY_URL = process.env.NTFY_URL || ''; // z. B. https://ntfy.sh/mein-geheimes-thema
+const PUBLIC_URL = process.env.PUBLIC_URL || '';
+const REMIND_DAYS = (process.env.REMIND_DAYS || '1,5').split(',').map(x => parseInt(x, 10)).filter(x => x >= 1 && x <= 28);
+const STATE_FILE = path.join(path.dirname(DATA_FILE), 'zustand.json');
+let appState = {};
+try { appState = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {}; } catch (e) {}
+const saveState = () => fsp.writeFile(STATE_FILE, JSON.stringify(appState)).catch(() => {});
+const ymdLocal = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const backupInfo = { enabled: !!BACKUP_DIR, last: appState.lastBackup || null, count: 0, error: null };
+
+async function doBackup() {
+  if (!BACKUP_DIR) throw new Error('Keine Sicherung eingerichtet (BACKUP_DIR fehlt)');
+  const name = 'zaehler-' + ymdLocal();
+  const dir = path.join(BACKUP_DIR, name), tmp = dir + '.tmp';
+  await fsp.rm(tmp, { recursive: true, force: true });
+  await fsp.mkdir(tmp, { recursive: true });
+  let n = 0;
+  for (const f of [DATA_FILE, USERS_FILE, SCAN_FILE]) {
+    try { await fsp.copyFile(f, path.join(tmp, path.basename(f))); n++; } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+  if (!n) throw new Error('Keine Daten zum Sichern gefunden');
+  await fsp.rm(dir, { recursive: true, force: true });
+  await fsp.rename(tmp, dir);
+  const all = (await fsp.readdir(BACKUP_DIR)).filter(x => /^zaehler-\d{4}-\d\d-\d\d$/.test(x)).sort();
+  for (const old of all.slice(0, Math.max(0, all.length - BACKUP_KEEP))) await fsp.rm(path.join(BACKUP_DIR, old), { recursive: true, force: true });
+  backupInfo.count = Math.min(all.length, BACKUP_KEEP);
+  backupInfo.last = appState.lastBackup = Date.now(); backupInfo.error = null;
+  await saveState();
+  console.log(`[${new Date().toLocaleString('de-DE')}] Sicherung erstellt: ${dir} (${backupInfo.count} Stände aufbewahrt)`);
+  return { name, count: backupInfo.count };
+}
+async function backupTick() {
+  if (!BACKUP_DIR || new Date().getHours() < 3) return;
+  if (appState.lastBackup && ymdLocal(new Date(appState.lastBackup)) === ymdLocal()) return;
+  try { await doBackup(); } catch (e) { backupInfo.error = e.message; console.warn('Sicherung fehlgeschlagen:', e.message); }
+}
+
+async function sendPush(title, text) {
+  if (!NTFY_URL) throw new Error('Keine Benachrichtigung eingerichtet (NTFY_URL fehlt)');
+  const headers = { 'Title': title, 'Tags': 'bar_chart' };
+  if (PUBLIC_URL) headers['Click'] = PUBLIC_URL;
+  const r = await fetch(NTFY_URL, { method: 'POST', body: text, headers, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('ntfy antwortet mit ' + r.status);
+}
+async function remindTick() {
+  if (!NTFY_URL) return;
+  const now = new Date();
+  if (now.getHours() < 9 || !REMIND_DAYS.includes(now.getDate())) return;
+  const today = ymdLocal(now);
+  if (appState.lastRemind === today) return;
+  const d = await loadData();
+  const ym = today.slice(0, 7);
+  if (d.readings.some(r => String(r.date).startsWith(ym))) { appState.lastRemind = today; await saveState(); return; } // schon erfasst
+  const open = jobs.filter(j => j.status === 'done').length;
+  const month = now.toLocaleString('de-DE', { month: 'long' });
+  try {
+    await sendPush('Zaehlerstaende', `Für ${month} sind noch keine Zählerstände erfasst. Bitte die Zähler fotografieren.` + (open ? ` ${open} erkannte Fotos warten auf deine Prüfung.` : ''));
+    appState.lastRemind = today; await saveState();
+    console.log(`[${new Date().toLocaleString('de-DE')}] Erinnerung gesendet`);
+  } catch (e) { console.warn('Erinnerung fehlgeschlagen:', e.message); }
+}
+const canAdmin = req => !AUTH_ON || !!(req.user && req.user.admin);
 const jobInfo = j => ({ id: j.id, date: j.date, status: j.status, created: j.created, engine: j.engine, error: j.error, count: Array.isArray(j.readings) ? j.readings.length : 0 });
 
 /* ------------------------------------------------------------------ Anmeldung */
@@ -567,6 +634,14 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/logout') {
       return send(res, 200, { ok: true }, { 'set-cookie': `zs_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${isHttps(req) ? '; Secure' : ''}` });
     }
+    if (url.pathname === '/api/backup' && req.method === 'POST') {
+      if (!canAdmin(req)) return send(res, 403, { error: 'Nur der Verwalter darf sichern.' });
+      try { return send(res, 200, { ok: true, ...(await doBackup()) }); } catch (e) { backupInfo.error = e.message; return send(res, 400, { error: e.message }); }
+    }
+    if (url.pathname === '/api/push-test' && req.method === 'POST') {
+      if (!canAdmin(req)) return send(res, 403, { error: 'Nur der Verwalter darf testen.' });
+      try { await sendPush('Zaehlerstaende', 'Test: Die Benachrichtigung funktioniert.'); return send(res, 200, { ok: true }); } catch (e) { return send(res, 400, { error: e.message }); }
+    }
     if (url.pathname === '/api/me' && req.method === 'GET') {
       return send(res, 200, { name: req.user ? req.user.name : '', admin: !!(req.user && req.user.admin) });
     }
@@ -629,7 +704,7 @@ const server = http.createServer(async (req, res) => {
       const o = await ollamaStatus();
       let tess = false;
       await new Promise(r => execFile('tesseract', ['--version'], err => { tess = !err; r(); }));
-      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON, fotoscan: scan.enabled ? { since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
+      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON, backup: backupInfo.enabled ? { last: backupInfo.last, count: backupInfo.count, error: backupInfo.error } : null, push: !!NTFY_URL, fotoscan: scan.enabled ? { since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
     }
     if (req.method === 'POST' && url.pathname === '/api/erkennen') {
       const p = JSON.parse(await readBody(req));
@@ -694,6 +769,12 @@ server.listen(PORT, HOST, async () => {
   else console.log(`Passwortschutz: an · Verwalter: ${ADMIN_USER} · weitere Benutzer: ${users.length}`);
   if (jobs.some(j => j.status === 'pending')) { console.log('Offene Aufträge in der Warteschlange: ' + jobs.filter(j => j.status === 'pending').length); runWorker(); }
   console.log(`Daten: ${DATA_FILE}`);
+  if (BACKUP_DIR) {
+    console.log(`Sicherung: täglich nach ${BACKUP_DIR} (letzte ${BACKUP_KEEP} Stände)`);
+    try { backupInfo.count = fs.readdirSync(BACKUP_DIR).filter(x => /^zaehler-\d{4}-\d\d-\d\d$/.test(x)).length; } catch (e) { backupInfo.error = 'Sicherungsordner nicht lesbar: ' + e.message; }
+    setTimeout(backupTick, 60000); setInterval(backupTick, 30 * 60e3);
+  }
+  if (NTFY_URL) { console.log(`Erinnerung: an den Tagen ${REMIND_DAYS.join(', ')} des Monats, falls noch nichts erfasst ist`); setTimeout(remindTick, 90000); setInterval(remindTick, 30 * 60e3); }
   if (PHOTO_DIR) {
     console.log(`Foto-Ordner: ${PHOTO_DIR} (ab ${PHOTO_SINCE}, Suche alle ${PHOTO_SCAN_MIN} Min.)`);
     setTimeout(scanPhotos, 20000); setInterval(scanPhotos, PHOTO_SCAN_MIN * 60e3);
