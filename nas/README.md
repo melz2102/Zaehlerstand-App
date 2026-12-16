@@ -40,3 +40,9 @@ Mit `PHOTO_DIR` beobachtet der Server einen Foto-Ordner (nur lesend eingebunden)
 - `PHOTO_SINCE` (Standard 2025-01-01) legt fest, ab welchem Datum geprüft wird. Das Datum kommt aus dem Dateinamen (`JJJJ-MM-TT …`), sonst aus dem Änderungsdatum.
 - Neueste Fotos zuerst. Der erste Durchlauf über mehrere tausend Fotos dauert Stunden, läuft aber mit niedriger Priorität im Hintergrund. Was geprüft wurde, steht in `daten/fotoscan.json`; Fotos werden nie doppelt geprüft.
 - Ordner mit `@` oder `.` am Anfang (z. B. `@Recycle`) werden übersprungen. Es werden nur JPG-Dateien gelesen.
+
+## Sicherung, Erinnerung, Kosten
+
+- **Sicherung:** Mit `BACKUP_DIR` kopiert der Server täglich (ab 3 Uhr) `daten.json`, `users.json` und `fotoscan.json` in einen Ordner `zaehler-JJJJ-MM-TT`. Es bleiben die letzten 30 Stände (`BACKUP_KEEP`). Der Verwalter kann in der App unter Daten → „Jetzt sichern“ auslösen. Einspielen: die Dateien aus dem gewünschten Ordner in das Datenverzeichnis des Containers zurückkopieren.
+- **Erinnerung:** Mit `NTFY_URL` (z. B. `https://ntfy.sh/ein-langer-geheimer-name`) sendet der Server am 1. und 5. des Monats (`REMIND_DAYS`) eine Nachricht aufs Handy, wenn für den Monat noch keine Zählerstände erfasst sind. Dazu die kostenlose App „ntfy“ installieren und dasselbe Thema abonnieren. In der App erscheint außerdem ein Hinweis oben, solange der Monat leer ist.
+- **Kosten:** Unter „Zähler“ trägt man mit 💶 einen Preis pro Einheit ein. Danach zeigt die App Kosten je Zähler, je Monat und im Jahresvergleich. Unter Daten → „Bericht“ gibt es die Jahresübersicht zum Drucken/als PDF und als CSV.

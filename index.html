@@ -33,6 +33,9 @@ button{font:inherit;cursor:pointer}
 .mc .s{color:var(--mut);font-size:13px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
 .panel h2{font-size:17px;margin:0 0 10px}
+.rep table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}.rep th,.rep td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right}.rep th:first-child,.rep td:first-child{text-align:left}.rep h4{margin:12px 0 2px}
+#printarea{display:none}
+@media print{body>*:not(#printarea){display:none!important}#printarea{display:block!important;color:#000;background:#fff}#printarea table{width:100%;border-collapse:collapse;font-size:11px;margin:6px 0}#printarea th,#printarea td{border:1px solid #999;padding:3px 5px;text-align:right}#printarea th:first-child,#printarea td:first-child{text-align:left}#printarea h2{font-size:18px;margin:0 0 4px}#printarea h4{margin:12px 0 2px}}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:12px}
 .stat{background:var(--bg);border-radius:10px;padding:8px 10px}
 .stat b{display:block;font-size:18px}
@@ -142,6 +145,8 @@ const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMon
 const isoFromMs=ms=>{const d=new Date(ms);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
 const parseNum=s=>{const v=parseFloat(String(s).trim().replace(/\s/g,'').replace(',','.'));return isNaN(v)?null:v;};
 const meterById=id=>meters.find(m=>m.id===id);
+const priceOf=m=>typeof m.price==='number'&&m.price>0?m.price:null;
+const eur=v=>v==null?'–':Number(v).toLocaleString('de-DE',{style:'currency',currency:'EUR'});
 const colorOf=m=>COLORS[meters.indexOf(m)%COLORS.length];
 
 function series(meterId){
@@ -216,7 +221,11 @@ async function render(){
   const inYear=ym=>selYear==='alle'||ym.startsWith(selYear);
   const tot=m=>Object.entries(mon[m.id]).filter(([k])=>inYear(k)).reduce((a,[,o])=>a+o.v,0);
   const cov=m=>Object.entries(mon[m.id]).filter(([k])=>inYear(k)).reduce((a,[,o])=>a+o.days,0);
+  const hasPrice=cm.some(priceOf);
+  const costYm=ym=>cm.reduce((a,m)=>a+((mon[m.id][ym]&&priceOf(m))?mon[m.id][ym].v*priceOf(m):0),0);
+  const costTot=cm.reduce((a,m)=>a+(priceOf(m)?tot(m)*priceOf(m):0),0);
   let h='';
+  if(readings.length&&!readings.some(r=>r.date.startsWith(today().slice(0,7))))h+=`<div class="panel warn">📷 Für ${new Date().toLocaleString('de-DE',{month:'long'})} sind noch keine Zählerstände erfasst.</div>`;
   if(!persistent)h+='<div class="panel warn">⚠️ Speicher im Browser nicht verfügbar – Daten gehen beim Schließen verloren. Bitte regelmäßig unter „Daten“ sichern.</div>';
   h+='<div class="chips">'+['alle',...ys].map(y=>`<button class="chip ${y===selYear?'on':''}" data-y="${y}">${y==='alle'?'Alle Jahre':y}</button>`).join('')+'</div>';
   h+='<div class="chips cats">'+present.map(c=>`<button class="chip ${c===selCat?'on':''}" data-c="${c}">${CATICON[c]||''} ${c}</button>`).join('')+'</div>';
@@ -229,6 +238,7 @@ async function render(){
       <div class="v">${d?fmtV(t)+' <small>'+esc(m.unit)+'</small>':'–'}</div>
       <div class="s">Verbrauch ${selYear==='alle'?'gesamt':selYear}${d&&d<330&&selYear!=='alle'?' (nur '+d+' Tage erfasst)':''}</div>
       <div class="s">${d?'Ø '+fmtV(t/d*30.4375)+' '+esc(m.unit)+' / Monat':''}</div>
+      ${priceOf(m)&&d?'<div class="s">Kosten ≈ '+eur(t*priceOf(m))+'</div>':''}
       <div class="s">Stand ${last?fmt(last.value,m.unit==='m³'?3:1)+' '+esc(m.unit)+' · '+fmtDate(last.date):'–'}</div></div>`;
   }
   h+='</div>';
@@ -236,8 +246,19 @@ async function render(){
   if(selCat==='Wasser'){
     for(const m of cm)h+=`<div class="panel"><h2 style="color:${colorOf(m)}">💧 ${esc(m.name)} – pro Monat${selYear==='alle'?'':' '+selYear}</h2>`+stackChart([m],mon,months)+'</div>';
   }else h+=`<div class="panel"><h2>${CATICON[selCat]||''} ${selCat} – Verbrauch pro Monat${selYear==='alle'?'':' '+selYear}</h2>`+stackChart(cm,mon,months)+'</div>';
+  /* Jahresvergleich */
+  if(ys.length>=2){
+    const yrs=ys.slice(-4),units=[...new Set(cm.map(m=>m.unit))];
+    const val=(y,mo)=>{const ym=`${y}-${String(mo).padStart(2,'0')}`;let v=0,any=false;for(const m of cm){const o=mon[m.id][ym];if(o){v+=o.v;any=true;}}return any?v:null;};
+    const cst=(y,mo)=>{const ym=`${y}-${String(mo).padStart(2,'0')}`;return cm.reduce((a,m)=>a+((mon[m.id][ym]&&priceOf(m))?mon[m.id][ym].v*priceOf(m):0),0);};
+    h+=`<div class="panel"><h2>Jahresvergleich ${esc(selCat)}${units.length===1?' <span class="mut">('+esc(units[0])+')</span>':''}</h2><div class="tw"><table><thead><tr><th>Monat</th>${yrs.map(y=>`<th>${y}</th>`).join('')}</tr></thead><tbody>`;
+    for(let mo=1;mo<=12;mo++)h+=`<tr><td>${MONTHN[mo-1]}</td>${yrs.map(y=>{const v=val(y,mo);return `<td>${v==null?'–':fmtV(v)}</td>`;}).join('')}</tr>`;
+    h+=`<tr class="sum"><td>Summe</td>${yrs.map(y=>{let t=0,n=0;for(let mo=1;mo<=12;mo++){const v=val(y,mo);if(v!=null){t+=v;n++;}}return `<td>${n?fmtV(t):'–'}${n&&n<12?' <span class="mut" title="nur '+n+' Monate erfasst">*</span>':''}</td>`;}).join('')}</tr>`;
+    if(hasPrice)h+=`<tr class="sum"><td>Kosten</td>${yrs.map(y=>{let t=0,n=0;for(let mo=1;mo<=12;mo++){if(val(y,mo)!=null){t+=cst(y,mo);n++;}}return `<td>${n?eur(t):'–'}</td>`;}).join('')}</tr>`;
+    h+=`</tbody></table></div><div class="mut" style="font-size:12px;margin-top:6px">* = nicht alle 12 Monate erfasst. Verbrauch pro Monat, aus den Ablesungen auf die Tage verteilt.</div></div>`;
+  }
   /* Monatstabelle */
-  h+=`<div class="panel"><h2>Monatsübersicht</h2><div class="tw"><table><thead><tr><th>Monat</th>${cm.map(m=>`<th>${esc(shortN(m))}<br><span class="mut">${esc(m.unit)}</span></th>`).join('')}</tr></thead><tbody>`;
+  h+=`<div class="panel"><h2>Monatsübersicht</h2><div class="tw"><table><thead><tr><th>Monat</th>${cm.map(m=>`<th>${esc(shortN(m))}<br><span class="mut">${esc(m.unit)}</span></th>`).join('')}${hasPrice?'<th>Kosten<br><span class="mut">€</span></th>':''}</tr></thead><tbody>`;
   for(const ym of months){
     const any=cm.some(m=>mon[m.id][ym]);
     const [y,mo]=ym.split('-');
@@ -245,9 +266,9 @@ async function render(){
       const o=mon[m.id][ym];if(!o)return '<td>–</td>';
       const part=o.days<dim(ym)*0.97;
       return `<td title="${part?'nur '+o.days+' von '+dim(ym)+' Tagen erfasst':''}">${part?'<span class="mut">~</span>':''}${fmtV(o.v)}</td>`;
-    }).join('')+'</tr>';
+    }).join('')+(hasPrice?`<td>${cm.some(m=>mon[m.id][ym]&&priceOf(m))?eur(costYm(ym)):'–'}</td>`:'')+'</tr>';
   }
-  h+=`<tr class="sum"><td>Summe</td>${cm.map(m=>`<td>${cov(m)?fmtV(tot(m)):'–'}</td>`).join('')}</tr></tbody></table></div>
+  h+=`<tr class="sum"><td>Summe</td>${cm.map(m=>`<td>${cov(m)?fmtV(tot(m)):'–'}</td>`).join('')}${hasPrice?`<td>${eur(costTot)}</td>`:''}</tr></tbody></table></div>
     <div class="mut" style="font-size:12px;margin-top:8px">Monatswerte werden aus den Ablesungen auf die Tage verteilt (~ = Monat nur teilweise abgedeckt).</div></div>`;
   /* Einzelne Ablesungen */
   h+='<div class="panel"><h2>Ablesungen</h2>';
@@ -617,7 +638,8 @@ function meterDialog(){
   let h='<h3>Zähler</h3>';
   for(const m of meters){
     h+=`<div class="row2" style="margin-top:8px;align-items:center"><span class="dot" style="--col:${colorOf(m)}"></span>
-      <span style="flex:3;min-width:120px">${esc(m.name)} <span class="mut">(${esc(m.unit)})</span></span>
+      <span style="flex:3;min-width:120px">${esc(m.name)} <span class="mut">(${esc(m.unit)}${priceOf(m)?' · '+esc(String(m.price).replace('.',','))+' €/'+esc(m.unit):''})</span></span>
+      <button class="btn sm" data-price="${m.id}" style="flex:0" title="Preis">💶</button>
       <button class="btn sm" data-ren="${m.id}" style="flex:0">Ändern</button>
       <button class="btn sm danger" data-del="${m.id}" style="flex:0">✕</button></div>`;
   }
@@ -629,6 +651,13 @@ function meterDialog(){
     const n=$('#nm').value.trim(),u=$('#nu').value.trim()||'kWh';if(!n)return;
     const nm={id:uid(),name:n,unit:u};meters.push(nm);await saveMeters();pushRemote({meters:[nm]});meterDialog();
   };
+  document.querySelectorAll('[data-price]').forEach(b=>b.onclick=async()=>{
+    const m=meterById(b.dataset.price);
+    const v=prompt('Preis pro '+m.unit+' in € (z. B. 0,32). Leer lassen = kein Preis.',m.price?String(m.price).replace('.',','):'');
+    if(v===null)return;
+    if(v.trim()==='')delete m.price;else{const n=parseNum(v);if(n==null||n<0){alert('Bitte eine Zahl eingeben.');return;}m.price=n;}
+    await saveMeters();pushRemote({meters:[m]});meterDialog();
+  });
   document.querySelectorAll('[data-ren]').forEach(b=>b.onclick=async()=>{
     const m=meterById(b.dataset.ren);
     const n=prompt('Name',m.name);if(n===null)return;
@@ -651,10 +680,13 @@ function meterDialog(){
 $('#btnData').onclick=()=>{
   layer(`<h3>Daten</h3><div class="tools" style="flex-direction:column">
     <button class="btn" id="xai">🤖 Automatische Erkennung</button>
-    <button class="btn" id="xcsv">📄 Tabelle als CSV (Excel) exportieren</button>
+    <button class="btn" id="xrep">📊 Bericht (Jahr, Kosten, PDF)</button>
+    <button class="btn" id="xcsv">📄 Alle Ablesungen als CSV (Excel)</button>
     <button class="btn" id="xjson">💾 Komplett-Backup inkl. Fotos (JSON)</button>
     <button class="btn" id="ijson">📥 Backup einspielen (ersetzt alles)</button>
     ${localMode&&localInfo&&localInfo.fotoscan?'<div class="mut" style="font-size:13px;margin:8px 0">📂 Foto-Ordner ab '+esc(localInfo.fotoscan.since)+': '+localInfo.fotoscan.checked+' von '+localInfo.fotoscan.total+' geprüft, '+localInfo.fotoscan.hits+' Zählerfotos gefunden'+(localInfo.fotoscan.running?' (läuft)':'')+'</div>':''}
+    ${localMode&&localInfo&&localInfo.backup&&(!me||me.admin||!me.name)?'<div class="mut" style="font-size:13px;margin:8px 0" id="bkinfo">💾 Letzte Sicherung: '+(localInfo.backup.last?new Date(localInfo.backup.last).toLocaleString('de-DE'):'noch keine')+(localInfo.backup.error?' · <span class="warn">'+esc(localInfo.backup.error)+'</span>':'')+'</div><button class="btn" id="xbackup">💾 Jetzt sichern</button>':''}
+    ${localMode&&localInfo&&localInfo.push&&(!me||me.admin||!me.name)?'<button class="btn" id="xpush">🔔 Test-Benachrichtigung senden</button>':''}
     ${me&&me.admin?'<button class="btn" id="xusers">👥 Benutzer verwalten</button>':''}
     ${me&&me.name&&!me.admin?'<button class="btn" id="xpw">🔑 Mein Passwort ändern</button>':''}
     ${localMode&&localInfo&&localInfo.auth?'<button class="btn" id="xlogout">🔒 Abmelden'+(me&&me.name?' ('+esc(me.name)+')':'')+'</button>':''}
@@ -666,6 +698,9 @@ $('#btnData').onclick=()=>{
   if($('#xlogout'))$('#xlogout').onclick=async()=>{try{await fetch('api/logout',{method:'POST'});}catch(e){}location.href='login';};
   $('#xai').onclick=aiDialog;
   $('#xcsv').onclick=exportCSV;
+  $('#xrep').onclick=reportDialog;
+  if($('#xbackup'))$('#xbackup').onclick=async()=>{try{const j=await userApi('POST','api/backup');localInfo.backup.last=Date.now();localInfo.backup.error=null;alert('Gesichert: '+j.name+' ('+j.count+' Stände aufbewahrt).');$('#btnData').onclick();}catch(e){alert(e.message);}};
+  if($('#xpush'))$('#xpush').onclick=async()=>{try{await userApi('POST','api/push-test');alert('Gesendet. Schau auf dein Handy.');}catch(e){alert(e.message);}};
   $('#xjson').onclick=exportJSON;
   $('#ijson').onclick=()=>$('#imp').click();
 };
@@ -673,6 +708,59 @@ function download(name,text,type){
   const b=new Blob([text],{type}),u=URL.createObjectURL(b),a=document.createElement('a');
   a.href=u;a.download=name;document.body.appendChild(a);a.click();
   setTimeout(()=>{a.remove();URL.revokeObjectURL(u);},2000);
+}
+function reportData(year){
+  const rows=[];let total=0,anyCost=false;
+  for(const c of [...CATS,'Sonstige'])for(const m of meters.filter(x=>catOf(x)===c)){
+    const mo=monthly(m.id);let v=0,days=0;
+    for(const [k,o] of Object.entries(mo))if(k.startsWith(year)){v+=o.v;days+=o.days;}
+    const s=series(m.id).filter(r=>r.date.startsWith(year)),last=s[s.length-1];
+    if(!days&&!last)continue;
+    const p=priceOf(m),cost=p&&days?v*p:null;if(cost!=null){total+=cost;anyCost=true;}
+    rows.push({m,v,days,last,p,cost,per:mo});
+  }
+  const months=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`);
+  return {rows,total,anyCost,months};
+}
+function reportHtml(year){
+  const R=reportData(year),dd=365+(+year%4===0?1:0);
+  let h=`<h2>Zählerstände und Verbrauch ${year}</h2><div class="mut" style="font-size:12px">Erstellt am ${fmtDate(today())}</div>`;
+  if(!R.rows.length)return h+'<p>Für dieses Jahr gibt es keine Ablesungen.</p>';
+  h+=`<h4>Jahresübersicht</h4><table><thead><tr><th>Zähler</th><th>Verbrauch</th><th>Tage erfasst</th><th>Preis</th><th>Kosten</th><th>Letzter Stand</th></tr></thead><tbody>`;
+  for(const r of R.rows)h+=`<tr><td>${esc(r.m.name)}</td><td>${r.days?fmtV(r.v)+' '+esc(r.m.unit):'–'}</td><td>${r.days}/${dd}</td><td>${r.p?esc(String(r.p).replace('.',','))+' €/'+esc(r.m.unit):'–'}</td><td>${r.cost!=null?eur(r.cost):'–'}</td><td>${r.last?fmt(r.last.value,r.m.unit==='m³'?3:1)+' ('+fmtDate(r.last.date)+')':'–'}</td></tr>`;
+  if(R.anyCost)h+=`<tr class="sum"><td><b>Summe Kosten</b></td><td></td><td></td><td></td><td><b>${eur(R.total)}</b></td><td></td></tr>`;
+  h+=`</tbody></table><h4>Verbrauch pro Monat</h4><table><thead><tr><th>Monat</th>${R.rows.map(r=>`<th>${esc(shortN(r.m))}<br>${esc(r.m.unit)}</th>`).join('')}</tr></thead><tbody>`;
+  R.months.forEach((ym,i)=>{h+=`<tr><td>${MONTHN[i]}</td>${R.rows.map(r=>{const o=r.per[ym];return `<td>${o?(o.days<dim(ym)*0.97?'~':'')+fmtV(o.v):'–'}</td>`;}).join('')}</tr>`;});
+  h+=`</tbody></table><div class="mut" style="font-size:11px">Der Verbrauch zwischen zwei Ablesungen ist gleichmäßig auf die Tage verteilt. ~ = Monat nur teilweise abgedeckt. Kosten = Verbrauch × Preis pro Einheit (ohne Grundgebühr).</div>`;
+  return h;
+}
+function reportCSV(year){
+  const R=reportData(year),n=x=>x==null?'':String(Math.round(x*1000)/1000).replace('.',',');
+  const rows=[['Zähler','Einheit','Verbrauch '+year,'Tage erfasst','Preis pro Einheit (€)','Kosten (€)','Letzter Stand','Datum letzter Stand']];
+  for(const r of R.rows)rows.push([r.m.name,r.m.unit,n(r.days?r.v:null),r.days,n(r.p),r.cost!=null?n(Math.round(r.cost*100)/100):'',n(r.last&&r.last.value),r.last?fmtDate(r.last.date):'']);
+  if(R.anyCost)rows.push(['Summe Kosten','','','','',n(Math.round(R.total*100)/100),'','']);
+  rows.push([]);rows.push(['Monat',...R.rows.map(r=>r.m.name+' ('+r.m.unit+')')]);
+  R.months.forEach((ym,i)=>rows.push([MONTHN[i]+' '+year,...R.rows.map(r=>n(r.per[ym]&&r.per[ym].v))]));
+  const csv=rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(';')).join('\r\n');
+  download(`bericht-${year}.csv`,'\ufeff'+csv,'text/csv;charset=utf-8');
+}
+function reportDialog(){
+  const ys=years();if(!ys.length){alert('Es gibt noch keine Ablesungen.');return;}
+  let year=ys.includes(String(new Date().getFullYear()))?String(new Date().getFullYear()):ys[ys.length-1];
+  const draw=()=>{
+    layer(`<h3>📊 Bericht</h3><div class="chips">${ys.map(y=>`<button class="chip ${y===year?'on':''}" data-ry="${y}">${y}</button>`).join('')}</div>
+      <div class="rep tw">${reportHtml(year)}</div>
+      <div class="row2"><button class="btn pri" id="rprint">🖨 Drucken / als PDF</button><button class="btn" id="rcsv">📄 CSV (Excel)</button></div>
+      <div class="row2"><button class="btn" id="rclose">Schließen</button></div>
+      <div class="mut" style="font-size:12px;margin-top:8px">Preise trägst du unter „Zähler“ mit dem 💶-Knopf ein. Auf dem iPhone: Drucken → Teilen → „In Dateien sichern“ ergibt ein PDF.</div>`);
+    document.querySelectorAll('[data-ry]').forEach(b=>b.onclick=()=>{year=b.dataset.ry;draw();});
+    $('#rclose').onclick=closeLayer;$('#rcsv').onclick=()=>reportCSV(year);
+    $('#rprint').onclick=()=>{
+      let pa=document.getElementById('printarea');if(!pa){pa=document.createElement('div');pa.id='printarea';document.body.appendChild(pa);}
+      pa.innerHTML=reportHtml(year);window.print();
+    };
+  };
+  draw();
 }
 function exportCSV(){
   const rows=[['Datum','Zähler','Stand','Einheit','Verbrauch','Tage','Verbrauch pro Tag','Zählerwechsel','Notiz']];
@@ -728,7 +816,7 @@ async function syncRemote(){
       readings=readings.filter(r=>!sdel.has(r.id)&&!sdel.has(r.meterId));
       meters=meters.filter(m=>!sdel.has(m.id));
       if(readings.length+meters.length!==n0)changed=true;
-      for(const m of d.meters){const l=meters.find(x=>x.id===m.id);if(l&&(l.name!==m.name||l.unit!==m.unit)){l.name=m.name;l.unit=m.unit;changed=true;}}
+      for(const m of d.meters){const l=meters.find(x=>x.id===m.id);if(l&&(l.name!==m.name||l.unit!==m.unit||l.price!==m.price)){l.name=m.name;l.unit=m.unit;if(m.price==null)delete l.price;else l.price=m.price;changed=true;}}
       for(const x of d.readings){const i=readings.findIndex(y=>y.id===x.id);if(i>=0&&JSON.stringify(readings[i])!==JSON.stringify(x)){readings[i]=x;changed=true;}}
     }
     for(const m of d.meters)if(!del.has(m.id)&&!meters.some(x=>x.id===m.id)){meters.push(m);changed=true;}
