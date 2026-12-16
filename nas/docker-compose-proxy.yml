@@ -1,7 +1,7 @@
 # Eigener Proxy (Caddy) für alle Anwendungen auf dem NAS – läuft unabhängig von der Zähler-App.
 # Nimmt Anfragen aus dem Internet per HTTPS an (Zertifikate holt er selbst) und leitet je nach Adresse weiter:
 #   zaehler.kevinmelzer.de    -> Zähler-App
-#   kevinmelzer.de            -> Weiterleitung auf zaehler.kevinmelzer.de
+#   kevinmelzer.de            -> kleine Startseite mit Links zu den Anwendungen
 #   fotos.kevinmelzer.de      -> Immich
 #   baustelle.kevinmelzer.de  -> Baustellen-Verwaltung (mit zusätzlichem Passwort)
 # In Container Station als EIGENE Anwendung anlegen, Name z. B. "proxy".
@@ -25,9 +25,14 @@ services:
           { printf '%s {\n  encode gzip\n  request_body {\n    max_size 40MB\n  }\n' "$$ZAEHLER_DOMAIN"
             up "zaehler-server:3000 $$NAS_IP:3000 host.docker.internal:3000"; printf '}\n'; } >> $$F
         fi
-        # Hauptdomain: auf die Zähler-App weiterleiten (vorübergehend, damit sie später z. B. eine Startseite bekommen kann)
-        if [ -n "$$DOMAIN" ] && [ -n "$$ZAEHLER_DOMAIN" ]; then
-          printf '\n%s {\n  redir https://%s{uri} 302\n}\n' "$$DOMAIN" "$$ZAEHLER_DOMAIN" >> $$F
+        # Hauptdomain: kleine Startseite mit Links zu den Anwendungen
+        if [ -n "$$DOMAIN" ]; then
+          L=""
+          [ -n "$$ZAEHLER_DOMAIN" ] && L="$$L<a href=https://$$ZAEHLER_DOMAIN>📟 Zählerstände</a>"
+          [ -n "$$FOTO_DOMAIN" ] && L="$$L<a href=https://$$FOTO_DOMAIN>🖼️ Fotos</a>"
+          [ -n "$$BAU_DOMAIN" ] && L="$$L<a href=https://$$BAU_DOMAIN>🏗️ Baustellen</a>"
+          P="<!doctype html><html lang=de><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><meta name=robots content=noindex><title>$$DOMAIN</title><style>body{font-family:system-ui,sans-serif;background:#f4f5f7;margin:0;display:grid;place-items:center;min-height:100vh}main{width:min(92vw,420px)}h1{font-size:22px;text-align:center;color:#333}a{display:block;margin:12px 0;padding:18px;border-radius:14px;background:#fff;color:#222;text-decoration:none;font-size:19px;box-shadow:0 1px 4px #0002}</style><main><h1>$$DOMAIN</h1>$$L</main></html>"
+          printf '\n%s {\n  header Content-Type "text/html; charset=utf-8"\n  respond `%s` 200\n}\n' "$$DOMAIN" "$$P" >> $$F
         fi
         if [ -n "$$FOTO_DOMAIN" ]; then
           { printf '\n%s {\n' "$$FOTO_DOMAIN"; up "immich_server:2283 $$NAS_IP:2283 host.docker.internal:2283"; printf '}\n'; } >> $$F
@@ -59,7 +64,7 @@ services:
     environment:
       # Leer lassen ("") = diese Adresse wird nicht weitergeleitet
       ZAEHLER_DOMAIN: "zaehler.kevinmelzer.de"
-      # Hauptdomain leitet auf die Zähler-App weiter
+      # Hauptdomain zeigt eine Startseite mit Links ("" = Hauptdomain wird nicht bedient)
       DOMAIN: "kevinmelzer.de"
       FOTO_DOMAIN: "fotos.kevinmelzer.de"
       BAU_DOMAIN: "baustelle.kevinmelzer.de"
