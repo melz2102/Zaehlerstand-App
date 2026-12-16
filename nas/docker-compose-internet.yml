@@ -77,16 +77,24 @@ services:
       - -c
       - |
         case "$$DOMAIN" in HIER*) echo "FEHLER: Bei DOMAIN steht noch der Platzhalter. Bitte die MyFRITZ-Adresse eintragen."; sleep 3600; exit 1;; esac
-        cat > /tmp/Caddyfile <<EOF
-        $$DOMAIN {
-          encode gzip
-          request_body {
-            max_size 40MB
-          }
-          reverse_proxy zaehler:3000
-        }
-        EOF
-        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+        F=/tmp/Caddyfile
+        printf '%s {\n  encode gzip\n  request_body {\n    max_size 40MB\n  }\n  reverse_proxy zaehler:3000\n}\n' "$$DOMAIN" > $$F
+        # Immich (Foto-App): eigene Anmeldung, keine Größenbegrenzung für Videos
+        if [ -n "$$FOTO_DOMAIN" ]; then
+          printf '\n%s {\n  reverse_proxy %s:2283\n}\n' "$$FOTO_DOMAIN" "$$NAS_IP" >> $$F
+        fi
+        # Baustellen-Verwaltung: zusätzlich Passwort davor (Browser fragt nach Name + Passwort)
+        if [ -n "$$BAU_DOMAIN" ]; then
+          case "$$BAU_PASSWORT" in
+            HIER*|"") printf '\n%s {\n  respond "Gesperrt: In der Compose-Datei bei BAU_PASSWORT ein Passwort eintragen." 503\n}\n' "$$BAU_DOMAIN" >> $$F ;;
+            AUS) printf '\n%s {\n  encode gzip\n  reverse_proxy %s:%s\n}\n' "$$BAU_DOMAIN" "$$NAS_IP" "$$BAU_PORT" >> $$F ;;
+            *) H=$$(caddy hash-password --plaintext "$$BAU_PASSWORT")
+               printf '\n%s {\n  encode gzip\n  basic_auth {\n    %s %s\n  }\n  reverse_proxy %s:%s\n}\n' "$$BAU_DOMAIN" "$$BAU_USER" "$$H" "$$NAS_IP" "$$BAU_PORT" >> $$F ;;
+          esac
+        fi
+        caddy fmt --overwrite $$F >/dev/null 2>&1 || true
+        echo "---- Caddyfile ----"; sed 's/\$$2[aby]\$$.*/<Passwort-Hash>/' $$F
+        exec caddy run --config $$F --adapter caddyfile
     ports:
       # links = Port am NAS (den die FRITZ!Box anspricht), rechts = Port im Container. Nicht die Standardports 80/443, die nutzt QNAP selbst.
       - "8180:80"
@@ -96,6 +104,13 @@ services:
       - caddy_config:/config
     environment:
       DOMAIN: "HIER-MYFRITZ-ADRESSE-EINTRAGEN"
+      # Optional: weitere Anwendungen auf dem NAS über eigene Subdomains (siehe README)
+      NAS_IP: "192.168.178.40"
+      FOTO_DOMAIN: ""
+      BAU_DOMAIN: ""
+      BAU_PORT: "8780"
+      BAU_USER: "kevin"
+      BAU_PASSWORT: "HIER-PASSWORT-EINTRAGEN"
     depends_on:
       - zaehler
     restart: unless-stopped
