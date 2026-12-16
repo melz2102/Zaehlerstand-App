@@ -48,3 +48,10 @@ Mit `PHOTO_DIR` beobachtet der Server einen Foto-Ordner (nur lesend eingebunden)
 - **Sicherung:** Mit `BACKUP_DIR` kopiert der Server täglich (ab 3 Uhr) `daten.json`, `users.json` und `fotoscan.json` in einen Ordner `zaehler-JJJJ-MM-TT`. Es bleiben die letzten 30 Stände (`BACKUP_KEEP`). Der Verwalter kann in der App unter Daten → „Jetzt sichern“ auslösen. Einspielen: die Dateien aus dem gewünschten Ordner in das Datenverzeichnis des Containers zurückkopieren.
 - **Erinnerung:** Mit `NTFY_URL` (z. B. `https://ntfy.sh/ein-langer-geheimer-name`) sendet der Server am 1. und 5. des Monats (`REMIND_DAYS`) eine Nachricht aufs Handy, wenn für den Monat noch keine Zählerstände erfasst sind. Dazu die kostenlose App „ntfy“ installieren und dasselbe Thema abonnieren. In der App erscheint außerdem ein Hinweis oben, solange der Monat leer ist.
 - **Kosten:** Unter „Zähler“ trägt man mit 💶 einen Preis pro Einheit ein. Danach zeigt die App Kosten je Zähler, je Monat und im Jahresvergleich. Unter Daten → „Bericht“ gibt es die Jahresübersicht zum Drucken/als PDF und als CSV.
+
+## Weitere Anwendungen über Subdomains (Internet-Variante)
+
+Der Proxy kann weitere Anwendungen auf dem NAS unter eigenen Subdomains veröffentlichen, jeweils mit eigenem HTTPS-Zertifikat:
+- `FOTO_DOMAIN` → Immich auf `NAS_IP:2283`
+- `BAU_DOMAIN` → Baustellen-Verwaltung auf `NAS_IP:BAU_PORT`, mit zusätzlichem Passwortschutz (`BAU_USER`/`BAU_PASSWORT`, `AUS` = ohne)
+Beim Domain-Anbieter für jede Subdomain einen CNAME auf die Hauptdomain anlegen. Die FRITZ!Box-Portfreigaben bleiben unverändert.
