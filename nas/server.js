@@ -1009,7 +1009,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 405, { error: 'Nicht erlaubt' });
     }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-      return send(res, 200, await fsp.readFile(path.join(DIR, 'index.html')), { 'content-type': 'text/html; charset=utf-8' });
+      return send(res, 200, await fsp.readFile(path.join(DIR, 'index.html')), { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }); // nach Updates sofort die neue App
     }
     if (req.method === 'GET' && url.pathname === '/daten.json') {
       const d = await loadData();
