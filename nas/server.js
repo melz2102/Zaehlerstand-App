@@ -248,10 +248,10 @@ async function recognize(image, meters) {
 }
 
 /* --------------------------------------------------------------- HTTP */
-function readBody(req) {
+function readBody(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let n = 0; const chunks = [];
-    req.on('data', c => { n += c.length; if (n > MAX_BODY) { reject(new Error('Anfrage zu groß')); req.destroy(); } else chunks.push(c); });
+    req.on('data', c => { n += c.length; if (n > max) { reject(new Error('Anfrage zu groß')); req.destroy(); } else chunks.push(c); });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
@@ -314,9 +314,117 @@ async function runWorker() {
 }
 const jobInfo = j => ({ id: j.id, date: j.date, status: j.status, created: j.created, engine: j.engine, error: j.error, count: Array.isArray(j.readings) ? j.readings.length : 0 });
 
+/* ------------------------------------------------------------------ Anmeldung */
+// Passwortschutz für den Zugriff aus dem Internet. Ohne APP_PASSWORD ist der Server offen (nur fürs Heimnetz!).
+const APP_PASSWORD = process.env.APP_PASSWORD || '';
+const AUTH_ON = APP_PASSWORD.length > 0;
+const TRUST_PROXY = process.env.TRUST_PROXY === '1'; // nur setzen, wenn ein eigener Reverse-Proxy davor steht
+const SESSION_DAYS = Math.max(1, parseInt(process.env.SESSION_DAYS || '30', 10));
+const HOST = process.env.HOST || '0.0.0.0';
+let SECRET = null;
+function getSecret() {
+  if (SECRET) return SECRET;
+  const f = path.join(path.dirname(DATA_FILE), 'secret.key');
+  try { SECRET = fs.readFileSync(f, 'utf8').trim(); } catch (e) { /* neu anlegen */ }
+  if (!SECRET || SECRET.length < 32) {
+    SECRET = crypto.randomBytes(32).toString('hex');
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, SECRET, { mode: 0o600 });
+  }
+  return SECRET;
+}
+// Der Schlüssel hängt am Passwort: wer das Passwort ändert, meldet alle Geräte ab.
+const sig = v => crypto.createHmac('sha256', getSecret() + '|' + crypto.createHash('sha256').update(APP_PASSWORD).digest('hex')).update(v).digest('base64url');
+const makeSession = () => { const p = String(Date.now() + SESSION_DAYS * 864e5); return p + '.' + sig(p); };
+function checkSession(cookie) {
+  if (!cookie) return false;
+  const [p, v] = cookie.split('.');
+  if (!p || !v) return false;
+  const a = Buffer.from(v), b = Buffer.from(sig(p));
+  return a.length === b.length && crypto.timingSafeEqual(a, b) && Number(p) > Date.now();
+}
+function getCookie(req, name) {
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return '';
+}
+const clientIp = req => (TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '?';
+const isHttps = req => TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https';
+const safeEq = (a, b) => {
+  const x = crypto.createHash('sha256').update(a).digest(), y = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(x, y);
+};
+const attempts = new Map(); // ip -> { fails, until }
+setInterval(() => { const n = Date.now(); for (const [k, v] of attempts) if (v.until < n && v.fails < 5) attempts.delete(k); }, 3600e3).unref();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const LOGIN_PAGE = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anmelden – Zählerstände</title>
+<style>body{font-family:-apple-system,system-ui,sans-serif;background:#f2f4f7;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}
+form{background:#fff;padding:26px;border-radius:16px;box-shadow:0 2px 14px #0002;width:min(340px,90vw)}h1{font-size:20px;margin:0 0 16px}
+input,button{width:100%;box-sizing:border-box;font-size:17px;padding:12px;border-radius:10px;border:1px solid #bbb;margin-top:10px}
+button{background:#2563eb;color:#fff;border:0;font-weight:600}#e{color:#c00;font-size:14px;min-height:18px;margin-top:8px}</style></head>
+<body><form id="f"><h1>📟 Zählerstände</h1><input type="password" id="p" placeholder="Passwort" autocomplete="current-password" autofocus required>
+<button>Anmelden</button><div id="e"></div></form>
+<script>document.getElementById('f').onsubmit=async function(ev){ev.preventDefault();var e=document.getElementById('e');e.textContent='';
+try{var r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:document.getElementById('p').value})});
+var j=await r.json().catch(function(){return {}});if(r.ok){location.href='/';}else{e.textContent=j.error||'Fehler';}}catch(x){e.textContent='Keine Verbindung';}};</script></body></html>`;
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   try {
+    if (AUTH_ON) {
+      // Schreibende Anfragen nur von der eigenen Seite (Schutz vor fremden Webseiten)
+      const origin = req.headers.origin;
+      if (origin && req.method !== 'GET' && req.method !== 'HEAD') {
+        const host = (TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host;
+        let ok = false;
+        try { ok = new URL(origin).host === host; } catch (e) { /* ungültig */ }
+        if (!ok) return send(res, 403, { error: 'Anfrage von fremder Seite abgelehnt' });
+      }
+      const isLogin = (url.pathname === '/login' && req.method === 'GET') || (url.pathname === '/api/login' && req.method === 'POST') || (url.pathname === '/api/logout' && req.method === 'POST');
+      if (!isLogin && !checkSession(getCookie(req, 'zs_session'))) {
+        if (req.method === 'GET' && !url.pathname.startsWith('/api/') && url.pathname !== '/daten.json') {
+          res.writeHead(302, { location: '/login', 'cache-control': 'no-store' });
+          return res.end();
+        }
+        return send(res, 401, { error: 'Nicht angemeldet' });
+      }
+    }
+    if (req.method === 'GET' && url.pathname === '/login') {
+      return send(res, 200, LOGIN_PAGE, { 'content-type': 'text/html; charset=utf-8' });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/login') {
+      if (!AUTH_ON) return send(res, 200, { ok: true });
+      const ip = clientIp(req);
+      const st = attempts.get(ip) || { fails: 0, until: 0 };
+      if (st.until > Date.now()) {
+        const wait = Math.ceil((st.until - Date.now()) / 1000);
+        return send(res, 429, { error: 'Zu viele Versuche. Bitte in ' + Math.ceil(wait / 60) + ' Min. erneut probieren.' }, { 'retry-after': String(wait) });
+      }
+      const p = JSON.parse(await readBody(req, 4096));
+      if (!safeEq(String(p.password || ''), APP_PASSWORD)) {
+        st.fails++;
+        if (st.fails >= 5) st.until = Date.now() + Math.min(15 * 60e3 * 2 ** (st.fails - 5), 24 * 3600e3);
+        attempts.set(ip, st);
+        console.warn(`[${new Date().toLocaleString('de-DE')}] Falsches Passwort von ${ip} (Versuch ${st.fails})`);
+        await sleep(600);
+        return send(res, 401, { error: 'Passwort falsch' });
+      }
+      attempts.delete(ip);
+      const cookie = `zs_session=${makeSession()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${isHttps(req) ? '; Secure' : ''}`;
+      return send(res, 200, { ok: true }, { 'set-cookie': cookie });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/logout') {
+      return send(res, 200, { ok: true }, { 'set-cookie': `zs_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${isHttps(req) ? '; Secure' : ''}` });
+    }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       return send(res, 200, await fsp.readFile(path.join(DIR, 'index.html')), { 'content-type': 'text/html; charset=utf-8' });
     }
@@ -332,7 +440,7 @@ const server = http.createServer(async (req, res) => {
       const o = await ollamaStatus();
       let tess = false;
       await new Promise(r => execFile('tesseract', ['--version'], err => { tess = !err; r(); }));
-      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true });
+      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON });
     }
     if (req.method === 'POST' && url.pathname === '/api/erkennen') {
       const p = JSON.parse(await readBody(req));
@@ -382,11 +490,18 @@ try {
     console.log('Startdaten übernommen:', DATA_FILE);
   }
 } catch (e) { console.error('Startdaten konnten nicht kopiert werden:', e.message); }
+if (APP_PASSWORD === 'HIER-PASSWORT-EINTRAGEN') {
+  console.error('FEHLER: In der Compose-Datei steht noch der Platzhalter beim Passwort (APP_PASSWORD). Bitte ein eigenes Passwort mit mindestens 12 Zeichen eintragen.');
+  process.exit(1);
+}
 loadJobs();
 server.requestTimeout = 0; // lokale Modelle dürfen länger rechnen
-server.listen(PORT, '0.0.0.0', async () => {
+server.listen(PORT, HOST, async () => {
   const st = await ollamaStatus();
   console.log(`Zählerstand-Server läuft auf Port ${PORT}`);
+  if (!AUTH_ON) console.warn('ACHTUNG: Kein Passwort gesetzt (APP_PASSWORD). Nur im Heimnetz betreiben, NICHT ins Internet stellen!');
+  else if (APP_PASSWORD.length < 12) console.warn('ACHTUNG: Das Passwort ist kürzer als 12 Zeichen – für den Zugriff aus dem Internet zu schwach.');
+  else console.log('Passwortschutz: an');
   if (jobs.some(j => j.status === 'pending')) { console.log('Offene Aufträge in der Warteschlange: ' + jobs.filter(j => j.status === 'pending').length); runWorker(); }
   console.log(`Daten: ${DATA_FILE}`);
   console.log(`Erkennung: ${ENGINE} · Ollama ${st.running ? (st.modelInstalled ? 'bereit (' + st.model + ' @ ' + st.url + ')' : 'läuft, aber Modell ' + st.model + ' fehlt') : 'derzeit nicht erreichbar – Rückfall Tesseract'} · Adressen: ${OLLAMA_URLS.join(', ')}`);
