@@ -243,9 +243,9 @@ async function render(){
   }
   h+='</div>';
   /* Diagramm */
-  if(selCat==='Wasser'){
-    for(const m of cm)h+=`<div class="panel"><h2 style="color:${colorOf(m)}">💧 ${esc(m.name)} – pro Monat${selYear==='alle'?'':' '+selYear}</h2>`+stackChart([m],mon,months)+'</div>';
-  }else h+=`<div class="panel"><h2>${CATICON[selCat]||''} ${selCat} – Verbrauch pro Monat${selYear==='alle'?'':' '+selYear}</h2>`+stackChart(cm,mon,months)+'</div>';
+  /* Wasser: Kalt-/Warmwasser sind Unterzähler des Hauptzählers, daher keine Summe. Sonst: Summe aller Zähler oben, darunter jeder einzeln. */
+  if(selCat!=='Wasser'&&cm.length>1)h+=`<div class="panel"><h2>${CATICON[selCat]||''} ${selCat} gesamt – Verbrauch pro Monat${selYear==='alle'?'':' '+selYear}</h2>`+stackChart(cm,mon,months)+'</div>';
+  for(const m of cm)h+=`<div class="panel"><h2 style="color:${colorOf(m)}">${CATICON[selCat]||''} ${esc(m.name)} – pro Monat${selYear==='alle'?'':' '+selYear}</h2>`+stackChart([m],mon,months)+'</div>';
   /* Jahresvergleich */
   if(ys.length>=2){
     const yrs=ys.slice(-4),units=[...new Set(cm.map(m=>m.unit))];
