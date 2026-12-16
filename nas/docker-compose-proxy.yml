@@ -1,6 +1,7 @@
 # Eigener Proxy (Caddy) für alle Anwendungen auf dem NAS – läuft unabhängig von der Zähler-App.
 # Nimmt Anfragen aus dem Internet per HTTPS an (Zertifikate holt er selbst) und leitet je nach Adresse weiter:
-#   kevinmelzer.de            -> Zähler-App
+#   zaehler.kevinmelzer.de    -> Zähler-App
+#   kevinmelzer.de            -> Weiterleitung auf zaehler.kevinmelzer.de
 #   fotos.kevinmelzer.de      -> Immich
 #   baustelle.kevinmelzer.de  -> Baustellen-Verwaltung (mit zusätzlichem Passwort)
 # In Container Station als EIGENE Anwendung anlegen, Name z. B. "proxy".
@@ -19,9 +20,13 @@ services:
         # (1. Containername im gemeinsamen Netz, 2. NAS-Adresse, 3. NAS über die Docker-Brücke)
         up() { printf '  reverse_proxy %s {\n    lb_policy first\n    lb_try_duration 5s\n    fail_duration 30s\n  }\n' "$$1"; }
         : > $$F
-        if [ -n "$$DOMAIN" ]; then
-          { printf '%s {\n  encode gzip\n  request_body {\n    max_size 40MB\n  }\n' "$$DOMAIN"
+        if [ -n "$$ZAEHLER_DOMAIN" ]; then
+          { printf '%s {\n  encode gzip\n  request_body {\n    max_size 40MB\n  }\n' "$$ZAEHLER_DOMAIN"
             up "zaehler-server:3000 $$NAS_IP:3000 host.docker.internal:3000"; printf '}\n'; } >> $$F
+        fi
+        # Hauptdomain: auf die Zähler-App weiterleiten (vorübergehend, damit sie später z. B. eine Startseite bekommen kann)
+        if [ -n "$$DOMAIN" ] && [ -n "$$ZAEHLER_DOMAIN" ]; then
+          printf '\n%s {\n  redir https://%s{uri} 302\n}\n' "$$DOMAIN" "$$ZAEHLER_DOMAIN" >> $$F
         fi
         if [ -n "$$FOTO_DOMAIN" ]; then
           { printf '\n%s {\n' "$$FOTO_DOMAIN"; up "immich_server:2283 $$NAS_IP:2283 host.docker.internal:2283"; printf '}\n'; } >> $$F
@@ -51,6 +56,8 @@ services:
       - proxy-netz
     environment:
       # Leer lassen ("") = diese Adresse wird nicht weitergeleitet
+      ZAEHLER_DOMAIN: "zaehler.kevinmelzer.de"
+      # Hauptdomain leitet auf die Zähler-App weiter
       DOMAIN: "kevinmelzer.de"
       FOTO_DOMAIN: "fotos.kevinmelzer.de"
       BAU_DOMAIN: "baustelle.kevinmelzer.de"
