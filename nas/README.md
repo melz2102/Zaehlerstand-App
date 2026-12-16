@@ -39,6 +39,8 @@ Mit `PHOTO_DIR` beobachtet der Server einen Foto-Ordner (nur lesend eingebunden)
 - Treffer landen in der normalen Warteschlange und danach in der Prüfliste der App.
 - `PHOTO_SINCE` (Standard 2025-01-01) legt fest, ab welchem Datum geprüft wird. Das Datum kommt aus dem Dateinamen (`JJJJ-MM-TT …`), sonst aus dem Änderungsdatum.
 - Neueste Fotos zuerst. Der erste Durchlauf über mehrere tausend Fotos dauert Stunden, läuft aber mit niedriger Priorität im Hintergrund. Was geprüft wurde, steht in `daten/fotoscan.json`; Fotos werden nie doppelt geprüft.
+- Schon erfasst: Gibt es für den erkannten Zähler am Fototag (±1 Tag) bereits einen Stand, wird das Foto übersprungen und taucht nicht in der Prüfliste auf.
+- Ausschnitt: Mit ImageMagick dreht der Server jedes Foto richtig (EXIF), verkleinert es für die Suche und schneidet den Zähler um die Seriennummer herum vergrößert aus. Das Modell liest dann nur diesen Ausschnitt, genau für diesen Zähler. Fehlt ImageMagick, nutzt er das ganze Foto.
 - Ordner mit `@` oder `.` am Anfang (z. B. `@Recycle`) werden übersprungen. Es werden nur JPG-Dateien gelesen.
 
 ## Sicherung, Erinnerung, Kosten

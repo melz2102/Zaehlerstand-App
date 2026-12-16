@@ -302,11 +302,15 @@ async function runWorker() {
         const d = await loadData();
         const last = lastValues(d);
         const meters = d.meters.map(m => ({ id: m.id, name: m.name, unit: m.unit, last: last[m.id] }));
-        const r = await recognize(j.image, meters);
+        const ms = j.onlyMeter ? meters.filter(m => m.id === j.onlyMeter) : meters;
+        const r = await recognize(j.image, ms.length ? ms : meters);
+        // Automatisch gefundene Fotos, deren Stände schon erfasst sind, gar nicht erst zur Prüfung vorlegen
+        if (j.source && r.readings.length && r.readings.every(x => x.meterId && hasReading(d, x.meterId, j.date))) j.drop = true;
         j.readings = r.readings; j.engine = r.engine; j.status = 'done'; j.error = null;
       } catch (e) {
         j.status = 'error'; j.error = e.message;
       }
+      if (j.drop) { jobs = jobs.filter(x => x !== j); scan.dups++; console.log(`[${new Date().toLocaleString('de-DE')}] Auftrag ${j.id}: schon erfasst, übersprungen`); await saveJobs(); continue; }
       j.finished = Date.now();
       console.log(`[${new Date().toLocaleString('de-DE')}] Auftrag ${j.id}: ${j.status} (${j.engine || '-'}) in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
       await saveJobs();
@@ -321,11 +325,12 @@ const PHOTO_DIR = process.env.PHOTO_DIR || '';
 const PHOTO_SINCE = /^\d{4}-\d\d-\d\d$/.test(process.env.PHOTO_SINCE || '') ? process.env.PHOTO_SINCE : '2025-01-01';
 const PHOTO_SCAN_MIN = Math.max(1, parseInt(process.env.PHOTO_SCAN_MIN || '10', 10));
 const SCAN_FILE = process.env.SCAN_FILE || path.join(path.dirname(DATA_FILE), 'fotoscan.json');
-const scan = { enabled: !!PHOTO_DIR, running: false, total: 0, remaining: 0, checked: 0, hits: 0, errors: 0, lastRun: null, current: '' };
+const scan = { enabled: !!PHOTO_DIR, running: false, total: 0, remaining: 0, checked: 0, hits: 0, dups: 0, errors: 0, lastRun: null, current: '' };
 let scanState = { done: {} };
 try { scanState = JSON.parse(fs.readFileSync(SCAN_FILE, 'utf8')); if (!scanState.done) scanState = { done: {} }; } catch (e) {}
 scan.checked = Object.keys(scanState.done).length;
 scan.hits = Object.values(scanState.done).filter(x => x === 1).length;
+scan.dups = Object.values(scanState.done).filter(x => x === 3).length;
 async function saveScan() {
   await fsp.mkdir(path.dirname(SCAN_FILE), { recursive: true });
   const tmp = SCAN_FILE + '.tmp';
@@ -347,10 +352,46 @@ async function listPhotos(dir, rel, out) {
     }
   }
 }
-function niceTesseract(file) {
-  return new Promise((resolve, reject) => {
-    execFile('nice', ['-n', '19', 'tesseract', file, 'stdout', '--psm', '11', '-l', 'eng'], { timeout: 180000, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, OMP_THREAD_LIMIT: '1' } }, (err, stdout) => err ? reject(err) : resolve(stdout));
-  });
+const run = (cmd, args, timeout = 180000) => new Promise((resolve, reject) => {
+  execFile('nice', ['-n', '19', cmd, ...args], { timeout, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, OMP_THREAD_LIMIT: '1' } }, (err, stdout) => err ? reject(err) : resolve(stdout));
+});
+// ImageMagick (7 = "magick", 6 = "convert"): dreht Fotos richtig (EXIF), verkleinert sie und schneidet Zähler aus
+let IM = null;
+async function detectMagick() {
+  for (const c of ['magick', 'convert']) {
+    try { await new Promise((ok, no) => execFile(c, ['-version'], err => err ? no(err) : ok())); IM = c; return; } catch (e) {}
+  }
+  console.warn('ImageMagick fehlt: Fotos werden ohne Drehen/Ausschnitt geprüft (weniger Treffer bei Hochformat-Fotos)');
+}
+async function imSize(file) {
+  const out = await run(...(IM === 'magick' ? ['magick', ['identify', '-format', '%w %h', file]] : ['identify', ['-format', '%w %h', file]]), 30000);
+  const [w, h] = out.trim().split(/\s+/).map(Number);
+  return { w, h };
+}
+function parseTsv(t) {
+  const words = [];
+  for (const line of t.split('\n').slice(1)) {
+    const c = line.split('\t');
+    if (c.length < 12 || c[0] !== '5') continue;
+    const txt = c[11].trim();
+    if (txt) words.push({ x: +c[6], y: +c[7], w: +c[8], h: +c[9], t: txt });
+  }
+  return words;
+}
+// Rahmen um die Seriennummer (auch wenn sie in mehrere Wörter zerlegt ist)
+function findSerialBox(words, sv) {
+  for (let i = 0; i < words.length; i++) {
+    for (let n = 1; n <= 3 && i + n <= words.length; n++) {
+      const grp = words.slice(i, i + n);
+      const cat = grp.map(w => w.t).join('').replace(/[^0-9A-Za-z]/g, '');
+      if (cat.length >= sv.length && cat.length <= sv.length + 3 && hasSerial(cat, sv)) {
+        const x0 = Math.min(...grp.map(w => w.x)), y0 = Math.min(...grp.map(w => w.y));
+        const x1 = Math.max(...grp.map(w => w.x + w.w)), y1 = Math.max(...grp.map(w => w.y + w.h));
+        return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      }
+    }
+  }
+  return null;
 }
 // Seriennummer im Text, ein verlesenes Zeichen wird toleriert
 function hasSerial(flat, s) {
@@ -362,38 +403,66 @@ function hasSerial(flat, s) {
   }
   return false;
 }
+const hasReading = (d, meterId, date) => d.readings.some(r => r.meterId === meterId && Math.abs(Date.parse(r.date) - Date.parse(date)) <= 864e5);
+async function cropAround(img, box, outFile) {
+  const { w: W, h: H } = await imSize(img);
+  const side = Math.round(Math.min(Math.max(box.w * 6, 600), Math.min(W, H)));
+  const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+  const x0 = Math.round(Math.max(0, Math.min(W - side, cx - side / 2))), y0 = Math.round(Math.max(0, Math.min(H - side, cy - side / 2)));
+  await run(IM, [img, '-crop', `${side}x${side}+${x0}+${y0}`, '+repage', '-resize', '1280x1280', '-quality', '90', outFile], 60000);
+}
 async function scanPhotos() {
   if (!PHOTO_DIR || scan.running) return;
   scan.running = true;
   try {
+    if (IM === null) await detectMagick();
     const all = [];
     await listPhotos(PHOTO_DIR, '', all);
     const todo = all.filter(f => !(f.rel in scanState.done)).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // neueste zuerst
     scan.total = all.length; scan.remaining = todo.length;
     if (todo.length) console.log(`[${new Date().toLocaleString('de-DE')}] Foto-Ordner: ${all.length} Fotos ab ${PHOTO_SINCE}, davon ${todo.length} noch ungeprüft`);
-    const d = await loadData();
-    const serials = d.meters.map(m => serialDigits(m.name)).filter(x => x.length >= 6);
     let n = 0;
     for (const f of todo) {
       scan.current = f.rel;
+      const tmps = [];
       try {
         const file = path.join(PHOTO_DIR, f.rel);
-        const text = await niceTesseract(file);
-        const flat = text.replace(/[\s.,]/g, '');
-        const hit = serials.some(sv => hasSerial(flat, sv));
-        if (hit) {
-          const buf = await fsp.readFile(file);
-          const j = { id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), date: f.date, status: 'pending', created: Date.now(), image: 'data:image/jpeg;base64,' + buf.toString('base64'), source: f.rel };
-          jobs.push(j); await saveJobs(); runWorker();
-          scan.hits++;
-          console.log(`[${new Date().toLocaleString('de-DE')}] Zählerfoto gefunden: ${f.rel}`);
+        let work = file;
+        if (IM) {
+          work = path.join(os.tmpdir(), 'zs-scan-' + crypto.randomBytes(6).toString('hex') + '.jpg'); tmps.push(work);
+          await run(IM, [file, '-auto-orient', '-resize', '2400x2400>', '-quality', '92', work], 120000);
         }
-        scanState.done[f.rel] = hit ? 1 : 0;
+        const text = await run('tesseract', [work, 'stdout', '--psm', '11', '-l', 'eng', 'tsv']);
+        const words = parseTsv(text);
+        const flat = words.map(w => w.t).join('').replace(/[\s.,]/g, '');
+        const d = await loadData();
+        const found = d.meters.map(m => ({ m, sv: serialDigits(m.name) })).filter(x => x.sv.length >= 6 && hasSerial(flat, x.sv));
+        let state = 0;
+        if (found.length) {
+          const fresh = found.filter(x => !hasReading(d, x.m.id, f.date));
+          if (!fresh.length) { state = 3; scan.dups++; }
+          for (const x of fresh) {
+            let imgFile = null; const box = findSerialBox(words, x.sv);
+            if (IM && box) {
+              imgFile = path.join(os.tmpdir(), 'zs-crop-' + crypto.randomBytes(6).toString('hex') + '.jpg'); tmps.push(imgFile);
+              try { await cropAround(work, box, imgFile); } catch (e) { imgFile = null; }
+            }
+            if (!imgFile) imgFile = work;
+            const buf = await fsp.readFile(imgFile);
+            const j = { id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), date: f.date, status: 'pending', created: Date.now(), image: 'data:image/jpeg;base64,' + buf.toString('base64'), source: f.rel };
+            if (imgFile !== work) j.onlyMeter = x.m.id; // Ausschnitt zeigt genau diesen Zähler
+            jobs.push(j); await saveJobs(); runWorker();
+            state = 1;
+            console.log(`[${new Date().toLocaleString('de-DE')}] Zählerfoto gefunden: ${f.rel} (${x.m.name}${imgFile !== work ? ', Ausschnitt' : ''})`);
+          }
+          if (state === 1) scan.hits++;
+        }
+        scanState.done[f.rel] = state;
         scan.checked++;
       } catch (e) {
         if (e.code === 'ENOENT' && /tesseract/.test(e.message || '')) { console.warn('Foto-Ordner: Tesseract fehlt'); break; }
         scanState.done[f.rel] = 2; scan.errors++; // nicht endlos wiederholen
-      }
+      } finally { for (const t of tmps) fsp.unlink(t).catch(() => {}); }
       scan.remaining--;
       if (++n % 20 === 0) await saveScan();
     }
@@ -704,7 +773,7 @@ const server = http.createServer(async (req, res) => {
       const o = await ollamaStatus();
       let tess = false;
       await new Promise(r => execFile('tesseract', ['--version'], err => { tess = !err; r(); }));
-      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON, backup: backupInfo.enabled ? { last: backupInfo.last, count: backupInfo.count, error: backupInfo.error } : null, push: !!NTFY_URL, fotoscan: scan.enabled ? { since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
+      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON, backup: backupInfo.enabled ? { last: backupInfo.last, count: backupInfo.count, error: backupInfo.error } : null, push: !!NTFY_URL, fotoscan: scan.enabled ? { since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, dups: scan.dups, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
     }
     if (req.method === 'POST' && url.pathname === '/api/erkennen') {
       const p = JSON.parse(await readBody(req));

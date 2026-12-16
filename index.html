@@ -684,7 +684,7 @@ $('#btnData').onclick=()=>{
     <button class="btn" id="xcsv">📄 Alle Ablesungen als CSV (Excel)</button>
     <button class="btn" id="xjson">💾 Komplett-Backup inkl. Fotos (JSON)</button>
     <button class="btn" id="ijson">📥 Backup einspielen (ersetzt alles)</button>
-    ${localMode&&localInfo&&localInfo.fotoscan?'<div class="mut" style="font-size:13px;margin:8px 0">📂 Foto-Ordner ab '+esc(localInfo.fotoscan.since)+': '+localInfo.fotoscan.checked+' von '+localInfo.fotoscan.total+' geprüft, '+localInfo.fotoscan.hits+' Zählerfotos gefunden'+(localInfo.fotoscan.running?' (läuft)':'')+'</div>':''}
+    ${localMode&&localInfo&&localInfo.fotoscan?'<div class="mut" style="font-size:13px;margin:8px 0">📂 Foto-Ordner ab '+esc(localInfo.fotoscan.since)+': '+localInfo.fotoscan.checked+' von '+localInfo.fotoscan.total+' geprüft, '+localInfo.fotoscan.hits+' Zählerfotos gefunden'+(localInfo.fotoscan.dups?', '+localInfo.fotoscan.dups+' schon erfasst':'')+(localInfo.fotoscan.running?' (läuft)':'')+'</div>':''}
     ${localMode&&localInfo&&localInfo.backup&&(!me||me.admin||!me.name)?'<div class="mut" style="font-size:13px;margin:8px 0" id="bkinfo">💾 Letzte Sicherung: '+(localInfo.backup.last?new Date(localInfo.backup.last).toLocaleString('de-DE'):'noch keine')+(localInfo.backup.error?' · <span class="warn">'+esc(localInfo.backup.error)+'</span>':'')+'</div><button class="btn" id="xbackup">💾 Jetzt sichern</button>':''}
     ${localMode&&localInfo&&localInfo.push&&(!me||me.admin||!me.name)?'<button class="btn" id="xpush">🔔 Test-Benachrichtigung senden</button>':''}
     ${me&&me.admin?'<button class="btn" id="xusers">👥 Benutzer verwalten</button>':''}
