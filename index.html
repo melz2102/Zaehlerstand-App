@@ -742,15 +742,19 @@ function itemMonthly(it,cache){
    Anteil gemessene Partei = Warm / (Warm + Warmwasser der anderen). */
 function wwSplitMonthly(it,cache){
   const mo=id=>id?(cache[id]||(cache[id]=monthly(id))):{};
-  const E=mo(it.energy),W=mo(it.warm),C=mo(it.cold),H=mo(it.main),out={};
+  const E=mo(it.energy),W=mo(it.warm),C=mo(it.cold),H=mo(it.main),T=it.total?mo(it.total):{},out={};
   for(const ym of Object.keys(E)){
-    const e=E[ym],w=W[ym],c=C[ym],h=H[ym];
-    let part=e.days<dim(ym)*0.97||!w||!c||!h,share=0.5;
-    const ws=Math.max(0,w?w.v:0),cs=Math.max(0,c?c.v:0),wt=Math.max(0,(h?h.v:0)-ws-cs);
-    const p=ws+cs>0?ws/(ws+cs):0,other=p*wt;
+    const e=E[ym],w=W[ym],c=C[ym],h=H[ym],t=T[ym];
+    let part=e.days<dim(ym)*0.97||!w,share=0.5,other;
+    const ws=Math.max(0,w?w.v:0);
+    if(t&&t.days>=dim(ym)*0.97){other=Math.max(0,t.v-ws);t.used=true;}      // gemessen: Warmwasser gesamt (Zuleitung WWB) − gemessene Partei
+    else{                                                                   // geschätzt: Verhältnis der gemessenen Partei auf das Restwasser übertragen
+      if(!c||!h)part=true;
+      const cs=Math.max(0,c?c.v:0),wt=Math.max(0,(h?h.v:0)-ws-cs),p=ws+cs>0?ws/(ws+cs):0;other=p*wt;
+    }
     if(ws+other>0)share=ws/(ws+other);else part=true;
     const own=it.side!=='other';
-    out[ym]={v:e.v*(own?share:1-share),part,share:own?share:1-share};
+    out[ym]={v:e.v*(own?share:1-share),part,share:own?share:1-share,measured:!!(t&&t.days>=dim(ym)*0.97)};
   }
   return out;
 }
@@ -768,7 +772,7 @@ function billingCalc(year){
   });
 }
 function itemText(it){
-  if(it.kind==='wwsplit'){const m=meterById(it.energy);return 'Warmwasser-Aufteilung von '+(m?shortN(m):'?')+' nach Warmwassermenge ('+(it.side==='other'?'Partei ohne Warmwasserzähler':'Partei mit Warmwasserzähler')+')'+(it._share!=null?' · Anteil '+fmt(it._share*100,1)+' %':'');}
+  if(it.kind==='wwsplit'){const m=meterById(it.energy);return 'Warmwasser-Aufteilung von '+(m?shortN(m):'?')+' nach Warmwassermenge ('+(it.side==='other'?'Partei ohne Warmwasserzähler':'Partei mit Warmwasserzähler')+(it.total?', mit Zähler Zuleitung WWB':', geschätzt')+')'+(it._share!=null?' · Anteil '+fmt(it._share*100,1)+' %':'');}
   return it.terms.map(termText).join(' ');
 }
 function termText(t){const m=meterById(t.meterId);return (t.sign<0?'− ':'+ ')+(m?shortN(m)+(serialOf(m.name)?'':''):'?')+(t.share!==100?' ('+fmt(t.share,1)+' %)':'');}
@@ -835,6 +839,7 @@ function billingDialog(){
         if(it.kind==='wwsplit'){
           const f=(k,l)=>`<div class="row2" style="margin-top:6px;align-items:center"><span class="mut" style="flex:0 0 120px;font-size:13px">${l}</span><select data-wf="${pi}.${ii}.${k}" style="flex:3">${opts(it[k])}</select></div>`;
           h+=f('energy','Wärmezähler Warmwasser')+f('warm','Warmwasser (gemessen)')+f('cold','Kaltwasser (gemessen)')+f('main','Hauptwasserzähler');
+          h+=`<div class="row2" style="margin-top:6px;align-items:center"><span class="mut" style="flex:0 0 120px;font-size:13px">Warmwasser gesamt (Zuleitung WWB)</span><select data-wf="${pi}.${ii}.total" style="flex:3"><option value="">– noch keiner (schätzen) –</option>${opts(it.total)}</select></div>`;
           h+=`<div class="row2" style="margin-top:6px"><select data-wside="${pi}.${ii}" style="flex:1"><option value="own" ${it.side!=='other'?'selected':''}>Diese Partei hat die gemessenen Wasserzähler</option><option value="other" ${it.side==='other'?'selected':''}>Diese Partei ist der Rest (ohne eigene Zähler)</option></select></div></div>`;
           return;
         }
@@ -852,7 +857,7 @@ function billingDialog(){
     document.querySelectorAll('[data-il]').forEach(e=>e.oninput=()=>{const [p,i]=at(e.dataset.il);B.parties[p].items[i].label=e.value;});
     document.querySelectorAll('[data-ip]').forEach(e=>e.oninput=()=>{const [p,i]=at(e.dataset.ip);const v=parseNum(e.value);if(e.value.trim()===''||v==null)delete B.parties[p].items[i].price;else B.parties[p].items[i].price=v;});
     document.querySelectorAll('[data-ik]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.ik);const x=B.parties[p].items[i];if(e.value==='wwsplit'){x.kind='wwsplit';x.side=x.side||'own';for(const k of ['energy','warm','cold','main'])x[k]=x[k]||meters[0].id;}else{delete x.kind;if(!x.terms.length)x.terms.push({meterId:meters[0].id,sign:1,share:100});}draw();});
-    document.querySelectorAll('[data-wf]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.wf);const k=e.dataset.wf.split('.')[2];B.parties[p].items[i][k]=e.value;});
+    document.querySelectorAll('[data-wf]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.wf);const k=e.dataset.wf.split('.')[2];if(e.value)B.parties[p].items[i][k]=e.value;else delete B.parties[p].items[i][k];});
     document.querySelectorAll('[data-wside]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.wside);B.parties[p].items[i].side=e.value;});
     document.querySelectorAll('[data-ts]').forEach(e=>e.onchange=()=>{const [p,i,t]=at(e.dataset.ts);B.parties[p].items[i].terms[t].sign=+e.value;});
     document.querySelectorAll('[data-tm]').forEach(e=>e.onchange=()=>{const [p,i,t]=at(e.dataset.tm);B.parties[p].items[i].terms[t].meterId=e.value;});

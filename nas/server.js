@@ -73,7 +73,7 @@ function cleanBilling(b) {
       if (typeof i.price === 'number' && isFinite(i.price) && i.price >= 0 && i.price < 1e6) o.price = i.price;
       if (i.kind === 'wwsplit') { // Warmwasser-Energie nach Warmwassermenge aufteilen
         o.kind = 'wwsplit'; o.side = i.side === 'other' ? 'other' : 'own';
-        for (const k of ['energy', 'warm', 'cold', 'main']) if (isId(i[k])) o[k] = i[k];
+        for (const k of ['energy', 'warm', 'cold', 'main', 'total']) if (isId(i[k])) o[k] = i[k];
       }
       return o;
     }),
