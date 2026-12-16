@@ -1,0 +1,90 @@
+# Zählerstand-Server für QNAP Container Station – Variante MIT HTTPS-Proxy für den Zugriff aus dem Internet.
+# Braucht keine Dateien und keine Ordner auf dem NAS: Server und App werden beim Start von GitHub geholt,
+# die Daten liegen in einem Docker-Volume.
+#
+# ZWEI Stellen musst du ändern:
+#   1. APP_PASSWORD  (Zeile unten im Block "zaehler")  -> eigenes Passwort, mindestens 12 Zeichen
+#   2. DOMAIN        (Zeile unten im Block "proxy")    -> deine MyFRITZ!-Adresse, z. B. abcd1234efgh.myfritz.net
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: zaehler-ollama
+    volumes:
+      - ollama_models:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: "5m"
+      OLLAMA_NUM_PARALLEL: "1"
+    restart: unless-stopped
+
+  zaehler:
+    image: node:22-alpine
+    container_name: zaehler-server
+    working_dir: /app
+    command:
+      - sh
+      - -c
+      - |
+        apk add --no-cache curl tesseract-ocr tesseract-ocr-data-eng >/dev/null 2>&1
+        dl() { curl -fsSL --retry 3 "$$BASE/$$1" -o /tmp/dl.tmp && mv /tmp/dl.tmp "$$2"; }
+        dl nas/server.js server.js || echo "Hinweis: server.js konnte nicht geladen werden"
+        dl index.html index.html || echo "Hinweis: index.html konnte nicht geladen werden"
+        if [ ! -f daten/daten.json ] && [ ! -f daten-start.json ]; then dl daten.json daten-start.json || echo "Hinweis: Startdaten konnten nicht geladen werden"; fi
+        exec node server.js
+    ports:
+      - "3000:3000"
+    volumes:
+      - zaehler_app:/app
+    depends_on:
+      - ollama
+    environment:
+      TZ: Europe/Berlin
+      PORT: "3000"
+      BASE: "https://raw.githubusercontent.com/melz2102/Zaehlerstand-App/main"
+      OLLAMA_URL: "http://ollama:11434"
+      OLLAMA_MODEL: "qwen2.5vl:3b"
+      OLLAMA_TIMEOUT_S: "900"
+      ENGINE: "auto"
+      # Passwortschutz (Pflicht, sobald der Dienst aus dem Internet erreichbar sein soll): mindestens 12 Zeichen, nirgends sonst verwenden
+      APP_PASSWORD: "HIER-PASSWORT-EINTRAGEN"
+      # "1" = der Proxy (Caddy) steht davor und meldet die echte Besucher-Adresse
+      TRUST_PROXY: "1"
+    restart: unless-stopped
+
+  # Der "Türsteher": nimmt Anfragen aus dem Internet per HTTPS an, holt und erneuert das Zertifikat selbst (Let's Encrypt)
+  # und reicht die Anfragen an den Zähler-Server weiter.
+  proxy:
+    image: caddy:2-alpine
+    container_name: zaehler-proxy
+    command:
+      - sh
+      - -c
+      - |
+        case "$$DOMAIN" in HIER*) echo "FEHLER: Bei DOMAIN steht noch der Platzhalter. Bitte die MyFRITZ-Adresse eintragen."; sleep 3600; exit 1;; esac
+        cat > /tmp/Caddyfile <<EOF
+        $$DOMAIN {
+          encode gzip
+          request_body {
+            max_size 40MB
+          }
+          reverse_proxy zaehler:3000
+        }
+        EOF
+        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+    ports:
+      # links = Port am NAS (den die FRITZ!Box anspricht), rechts = Port im Container. Nicht die Standardports 80/443, die nutzt QNAP selbst.
+      - "8180:80"
+      - "8543:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    environment:
+      DOMAIN: "HIER-MYFRITZ-ADRESSE-EINTRAGEN"
+    depends_on:
+      - zaehler
+    restart: unless-stopped
+
+volumes:
+  ollama_models:
+  zaehler_app:
+  caddy_data:
+  caddy_config:

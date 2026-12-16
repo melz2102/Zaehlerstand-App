@@ -20,6 +20,7 @@ Beim Start lädt der Server-Container `server.js` und `index.html` aus diesem Re
 - **Ohne HTTPS nie ins Internet stellen.** Das Passwort würde sonst unverschlüsselt übertragen. Zugriff nur über VPN oder über einen Tunnel/Reverse-Proxy mit HTTPS.
 - Steht ein Proxy davor: `TRUST_PROXY: "1"` und die Port-Zeile auf `127.0.0.1:3000:3000` ändern, damit der Proxy die einzige Tür ist.
 - Passwort ändern = alle Geräte werden abgemeldet.
+- Fertige Variante mit Caddy als HTTPS-Proxy: `docker-compose-internet.yml` (Domain = MyFRITZ!-Adresse; FRITZ!Box leitet extern 80 → NAS 8180 und extern 443 → NAS 8543 weiter).
 
 ## Aktualisieren
 
