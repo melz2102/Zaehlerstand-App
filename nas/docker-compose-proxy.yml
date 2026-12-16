@@ -31,12 +31,13 @@ services:
         if [ -n "$$FOTO_DOMAIN" ]; then
           { printf '\n%s {\n' "$$FOTO_DOMAIN"; up "immich_server:2283 $$NAS_IP:2283 host.docker.internal:2283"; printf '}\n'; } >> $$F
         fi
+        case "$$BAU_CONTAINER" in HIER*) BAU_CONTAINER="";; esac
         if [ -n "$$BAU_DOMAIN" ]; then
           case "$$BAU_PASSWORT" in
             HIER*|"") printf '\n%s {\n  respond "Gesperrt: In der Compose-Datei des Proxys bei BAU_PASSWORT ein Passwort eintragen." 503\n}\n' "$$BAU_DOMAIN" >> $$F ;;
-            AUS) { printf '\n%s {\n  encode gzip\n' "$$BAU_DOMAIN"; up "$$NAS_IP:$$BAU_PORT host.docker.internal:$$BAU_PORT"; printf '}\n'; } >> $$F ;;
+            AUS) { printf '\n%s {\n  encode gzip\n' "$$BAU_DOMAIN"; up "$$BAU_CONTAINER $$NAS_IP:$$BAU_PORT host.docker.internal:$$BAU_PORT"; printf '}\n'; } >> $$F ;;
             *) H=$$(caddy hash-password --plaintext "$$BAU_PASSWORT")
-               { printf '\n%s {\n  encode gzip\n  basic_auth {\n    %s %s\n  }\n' "$$BAU_DOMAIN" "$$BAU_USER" "$$H"; up "$$NAS_IP:$$BAU_PORT host.docker.internal:$$BAU_PORT"; printf '}\n'; } >> $$F ;;
+               { printf '\n%s {\n  encode gzip\n  basic_auth {\n    %s %s\n  }\n' "$$BAU_DOMAIN" "$$BAU_USER" "$$H"; up "$$BAU_CONTAINER $$NAS_IP:$$BAU_PORT host.docker.internal:$$BAU_PORT"; printf '}\n'; } >> $$F ;;
           esac
         fi
         caddy fmt --overwrite $$F >/dev/null 2>&1 || true
@@ -64,6 +65,9 @@ services:
       # IP des NAS im Heimnetz
       NAS_IP: "192.168.178.40"
       BAU_PORT: "8780"
+      # Name und INNERER Port des Baustellen-Containers im gemeinsamen Netz, z. B. "baustelle-web:80".
+      # Steht in der Compose-Datei der Baustellen-Verwaltung bei ports als "8780:XX" -> XX ist der innere Port.
+      BAU_CONTAINER: "HIER-CONTAINERNAME:PORT"
       # Zusätzlicher Passwortschutz vor der Baustellen-Verwaltung (mind. 12 Zeichen). "AUS" nur, wenn sie selbst eine sichere Anmeldung hat.
       BAU_USER: "kevin"
       BAU_PASSWORT: "HIER-PASSWORT-EINTRAGEN"
