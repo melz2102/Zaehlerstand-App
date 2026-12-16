@@ -76,3 +76,11 @@ Ist die Zählernummer auf dem Foto nicht lesbar, sucht der Server zusätzlich na
 ## Proxy als eigene Anwendung
 
 `nas/docker-compose-proxy.yml` ist ein eigenständiger Caddy für alle Anwendungen auf dem NAS (Zähler-App, Immich, weitere). Er erstellt das Docker-Netz `proxy-netz`; Anwendungen, die sich dort anhängen (`networks: [default, proxy-netz]` plus `proxy-netz: external: true`), erreicht er direkt per Containername. Sonst nimmt er die NAS-Adresse oder `host.docker.internal`. So läuft der Proxy weiter, wenn eine einzelne Anwendung angehalten wird. Reihenfolge: zuerst den Proxy anlegen, dann die anderen Anwendungen ans Netz hängen.
+
+## Schnelle Erkennung (RapidOCR)
+
+Der Container `ocr` (python:3.12-slim, RapidOCR mit ONNX) liest Fotos in 1–5 Sekunden. Mit `OCR_URL` nutzt die Zähler-App ihn so:
+- Beim Finden eines Zählerfotos (Ordner oder Immich) wird das ganze Foto gelesen; Immich liefert seine eigene Texterkennung mit.
+- Aus allen Zahlen wird der Wert gewählt, der zwischen vorigem und nächstem Stand liegt bzw. zum Verbrauch passt (Obergrenze nach dem höchsten Tagesverbrauch des letzten Jahres, also auch im Winter), mit den üblichen Nachkommastellen des Zählers.
+- Passt keine Zahl eindeutig, rechnet wie bisher das große Modell (Ollama). Ohne frühere Ablesung gibt es keine Schnell-Erkennung.
+- Erster Start lädt die Python-Pakete (rund 350 MB) in das Volume `zaehler_ocr`.

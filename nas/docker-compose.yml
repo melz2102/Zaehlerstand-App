@@ -12,6 +12,34 @@ services:
       OLLAMA_NUM_PARALLEL: "1"
     restart: unless-stopped
 
+  # Schnelle Texterkennung (RapidOCR): liest die meisten Zählerstände in wenigen Sekunden. Passt ein Wert nicht, rechnet wie bisher das große Modell.
+  ocr:
+    image: python:3.12-slim
+    container_name: zaehler-ocr
+    working_dir: /app
+    command:
+      - sh
+      - -c
+      - |
+        export PYTHONPATH=/py
+        if [ ! -f /py/.fertig-1 ]; then
+          echo "Richte die Texterkennung ein (nur beim ersten Start, einige Minuten) ..."
+          pip install -q --no-cache-dir --disable-pip-version-check --root-user-action=ignore --target /py --no-deps rapidocr_onnxruntime==1.2.3 &&
+          pip install -q --no-cache-dir --disable-pip-version-check --root-user-action=ignore --target /py numpy onnxruntime opencv-python-headless Pillow pyclipper PyYAML Shapely six &&
+          touch /py/.fertig-1 || echo "FEHLER: Einrichtung der Texterkennung fehlgeschlagen"
+        fi
+        python -c "import urllib.request,os;urllib.request.urlretrieve(os.environ['BASE']+'/nas/ocr.py','/app/ocr.py.neu');os.replace('/app/ocr.py.neu','/app/ocr.py')" || echo "Hinweis: ocr.py konnte nicht geladen werden"
+        exec python -u /app/ocr.py
+    volumes:
+      - zaehler_ocr:/py
+      - zaehler_ocr_app:/app
+    environment:
+      BASE: "https://raw.githubusercontent.com/melz2102/Zaehlerstand-App/main"
+      OMP_NUM_THREADS: "2"
+    # höchstens 2 Kerne, damit das NAS bedienbar bleibt
+    cpus: 2.0
+    restart: unless-stopped
+
   zaehler:
     image: node:22-alpine
     container_name: zaehler-server
@@ -43,6 +71,8 @@ services:
       PORT: "3000"
       BASE: "https://raw.githubusercontent.com/melz2102/Zaehlerstand-App/main"
       OLLAMA_URL: "http://ollama:11434"
+      # Schnelle Texterkennung (Container "ocr"); leer lassen = nur das große Modell
+      OCR_URL: "http://ocr:8090"
       OLLAMA_MODEL: "qwen2.5vl:3b"
       OLLAMA_TIMEOUT_S: "900"
       ENGINE: "auto"
@@ -71,5 +101,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  zaehler_ocr:
+  zaehler_ocr_app:
   ollama_models:
   zaehler_app:
