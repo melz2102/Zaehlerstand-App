@@ -14,6 +14,13 @@ Beim Start lädt der Server-Container `server.js` und `index.html` aus diesem Re
 
 „Fotos hinzufügen“ → bei der Frage **OK** wählen. Die Fotos werden hochgeladen und der Server erkennt sie nacheinander im Hintergrund (auch wenn du die App schließt). Oben erscheint die Leiste „📥 n zum Prüfen“. Dort tippst du später auf die Ergebnisse, vergleichst jeden Wert mit dem Foto und speicherst oder verwirfst ihn. Die Aufträge liegen in `daten/jobs.json` und überstehen einen Neustart.
 
+## Sicherheit / Zugriff aus dem Internet
+
+- Im Compose steht `APP_PASSWORD`. Ist es gesetzt, verlangt der Server überall eine Anmeldung (Login-Seite, Sitzung 30 Tage, Cookie `HttpOnly`/`SameSite=Strict`). Nach 5 falschen Versuchen wird die Adresse 15 Minuten gesperrt, danach länger. Schreibende Anfragen von fremden Webseiten werden abgelehnt.
+- **Ohne HTTPS nie ins Internet stellen.** Das Passwort würde sonst unverschlüsselt übertragen. Zugriff nur über VPN oder über einen Tunnel/Reverse-Proxy mit HTTPS.
+- Steht ein Proxy davor: `TRUST_PROXY: "1"` und die Port-Zeile auf `127.0.0.1:3000:3000` ändern, damit der Proxy die einzige Tür ist.
+- Passwort ändern = alle Geräte werden abgemeldet.
+
 ## Aktualisieren
 
 Container `zaehler-server` neu starten, dann holt er die neueste `server.js` und `index.html` aus dem Repo.

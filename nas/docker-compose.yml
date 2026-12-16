@@ -40,6 +40,10 @@ services:
       OLLAMA_MODEL: "qwen2.5vl:3b"
       OLLAMA_TIMEOUT_S: "900"
       ENGINE: "auto"
+      # Passwortschutz (Pflicht, sobald der Dienst aus dem Internet erreichbar sein soll): mindestens 12 Zeichen, nirgends sonst verwenden
+      APP_PASSWORD: "HIER-PASSWORT-EINTRAGEN"
+      # Nur auf "1" setzen, wenn ein Reverse-Proxy oder Tunnel mit HTTPS davorsteht (und dann Port-Zeile unten auf "127.0.0.1:3000:3000" ändern)
+      TRUST_PROXY: "0"
     restart: unless-stopped
 
 volumes:
