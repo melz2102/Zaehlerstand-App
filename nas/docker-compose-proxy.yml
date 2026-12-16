@@ -1,0 +1,72 @@
+# Eigener Proxy (Caddy) für alle Anwendungen auf dem NAS – läuft unabhängig von der Zähler-App.
+# Nimmt Anfragen aus dem Internet per HTTPS an (Zertifikate holt er selbst) und leitet je nach Adresse weiter:
+#   kevinmelzer.de            -> Zähler-App
+#   fotos.kevinmelzer.de      -> Immich
+#   baustelle.kevinmelzer.de  -> Baustellen-Verwaltung (mit zusätzlichem Passwort)
+# In Container Station als EIGENE Anwendung anlegen, Name z. B. "proxy".
+#
+# EINE Stelle musst du ausfüllen:  BAU_PASSWORT (unten), mindestens 12 Zeichen.
+services:
+  proxy:
+    image: caddy:2-alpine
+    container_name: nas-proxy
+    command:
+      - sh
+      - -c
+      - |
+        F=/tmp/Caddyfile
+        # Weiterleitung an mehrere Wege: Caddy nimmt den ersten, der antwortet
+        # (1. Containername im gemeinsamen Netz, 2. NAS-Adresse, 3. NAS über die Docker-Brücke)
+        up() { printf '  reverse_proxy %s {\n    lb_policy first\n    lb_try_duration 5s\n    fail_duration 30s\n  }\n' "$$1"; }
+        : > $$F
+        if [ -n "$$DOMAIN" ]; then
+          { printf '%s {\n  encode gzip\n  request_body {\n    max_size 40MB\n  }\n' "$$DOMAIN"
+            up "zaehler-server:3000 $$NAS_IP:3000 host.docker.internal:3000"; printf '}\n'; } >> $$F
+        fi
+        if [ -n "$$FOTO_DOMAIN" ]; then
+          { printf '\n%s {\n' "$$FOTO_DOMAIN"; up "immich_server:2283 $$NAS_IP:2283 host.docker.internal:2283"; printf '}\n'; } >> $$F
+        fi
+        if [ -n "$$BAU_DOMAIN" ]; then
+          case "$$BAU_PASSWORT" in
+            HIER*|"") printf '\n%s {\n  respond "Gesperrt: In der Compose-Datei des Proxys bei BAU_PASSWORT ein Passwort eintragen." 503\n}\n' "$$BAU_DOMAIN" >> $$F ;;
+            AUS) { printf '\n%s {\n  encode gzip\n' "$$BAU_DOMAIN"; up "$$NAS_IP:$$BAU_PORT host.docker.internal:$$BAU_PORT"; printf '}\n'; } >> $$F ;;
+            *) H=$$(caddy hash-password --plaintext "$$BAU_PASSWORT")
+               { printf '\n%s {\n  encode gzip\n  basic_auth {\n    %s %s\n  }\n' "$$BAU_DOMAIN" "$$BAU_USER" "$$H"; up "$$NAS_IP:$$BAU_PORT host.docker.internal:$$BAU_PORT"; printf '}\n'; } >> $$F ;;
+          esac
+        fi
+        caddy fmt --overwrite $$F >/dev/null 2>&1 || true
+        echo "---- Caddyfile ----"; sed 's/\$$2[aby]\$$.*/<Passwort-Hash>/' $$F
+        exec caddy run --config $$F --adapter caddyfile
+    ports:
+      # links = Port am NAS (den die FRITZ!Box anspricht), rechts = Port im Container. Nicht 80/443, die nutzt QNAP selbst.
+      - "8180:80"
+      - "8543:443"
+    # "host.docker.internal" = das NAS selbst über die interne Docker-Brücke
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - proxy-netz
+    environment:
+      # Leer lassen ("") = diese Adresse wird nicht weitergeleitet
+      DOMAIN: "kevinmelzer.de"
+      FOTO_DOMAIN: "fotos.kevinmelzer.de"
+      BAU_DOMAIN: "baustelle.kevinmelzer.de"
+      # IP des NAS im Heimnetz
+      NAS_IP: "192.168.178.40"
+      BAU_PORT: "8780"
+      # Zusätzlicher Passwortschutz vor der Baustellen-Verwaltung (mind. 12 Zeichen). "AUS" nur, wenn sie selbst eine sichere Anmeldung hat.
+      BAU_USER: "kevin"
+      BAU_PASSWORT: "HIER-PASSWORT-EINTRAGEN"
+    restart: unless-stopped
+
+# Gemeinsames Netz: Zähler-App und Immich hängen sich hier an, damit der Proxy sie direkt per Name erreicht
+networks:
+  proxy-netz:
+    name: proxy-netz
+
+volumes:
+  caddy_data:
+  caddy_config:
