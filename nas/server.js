@@ -72,6 +72,7 @@ function cleanBilling(b) {
         meterId: t.meterId, sign: t.sign === -1 ? -1 : 1, share: Math.max(0, Math.min(100, Number(t.share) || 0)),
       })) };
       if (typeof i.price === 'number' && isFinite(i.price) && i.price >= 0 && i.price < 1e6) o.price = i.price;
+      if (i.noCost) o.noCost = true; // zahlt die Partei selbst: nur Verbrauch zeigen
       if (i.kind === 'wwsplit') { // Warmwasser-Energie nach Warmwassermenge aufteilen
         o.kind = 'wwsplit'; o.side = i.side === 'other' ? 'other' : 'own';
         for (const k of ['energy', 'warm', 'cold', 'main', 'total']) if (isId(i[k])) o[k] = i[k];

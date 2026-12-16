@@ -768,7 +768,7 @@ function billingCalc(year){
       for(const ym of months)if(mo[ym]){v+=mo[ym].v;n++;if(mo[ym].part)part=true;}
       const price=itemPrice(it);
       if(it.kind==='wwsplit'){let e=0;const E=cache[it.energy]||{};for(const ym of months)if(E[ym])e+=E[ym].v;it._share=e>0&&n?v/e:null;}
-      return {it,mo,v:n?v:null,n,part:part||n<12,unit:itemUnit(it),price,cost:n&&price!=null?v*price:null};
+      return {it,mo,v:n?v:null,n,part:part||n<12,unit:itemUnit(it),price,self:!!it.noCost,cost:n&&price!=null&&!it.noCost?v*price:null};
     });
     return {p,items,total:items.reduce((a,x)=>a+(x.cost||0),0),anyCost:items.some(x=>x.cost!=null),months};
   });
@@ -803,7 +803,7 @@ function advanceCalc(year,B){
     // Kosten je Monat (nur Monate mit Werten) und Hochrechnung für fehlende Monate
     let costData=0,forecastAdd=0,lastData=0;const costByM={};
     for(const x of b.items){
-      if(x.price==null)continue;
+      if(x.price==null||x.self)continue;
       const prevMo=itemMonthly(x.it,cache);
       const have=b.months.filter(ym=>x.mo[ym]);
       const avg=have.length?have.reduce((a,ym)=>a+x.mo[ym].v,0)/have.length:0;
@@ -841,7 +841,7 @@ function billingOverview(B){
     h+=`<tr><td>${esc(l)}</td>`+B.map(b=>{
       const xs=b.items.filter(x=>(x.it.label||'Posten')===l);
       if(!xs.length)return '<td class="mut">–</td>';
-      return '<td>'+xs.map(x=>`<span class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':(x.part?'~':'')+fmtV(x.v)+' <span class="u">'+esc(x.unit)+'</span>'}</span><small>${x.cost!=null?eur(x.cost):(x.price==null?'Preis fehlt':'')}</small>`).join('')+'</td>';
+      return '<td>'+xs.map(x=>`<span class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':(x.part?'~':'')+fmtV(x.v)+' <span class="u">'+esc(x.unit)+'</span>'}</span><small>${x.self?'zahlt selbst':x.cost!=null?eur(x.cost):(x.price==null?'Preis fehlt':'')}</small>`).join('')+'</td>';
     }).join('')+'</tr>';
   }
   h+=`<tr class="sum"><td>Kosten gesamt</td>${B.map(b=>`<td>${b.anyCost?eur(b.total):'–'}</td>`).join('')}</tr></tbody></table>`;
@@ -853,7 +853,7 @@ function billingDetails(b){
   for(const x of b.items){
     const ms=b.months.filter(ym=>x.mo[ym]);
     h+=`<div class="bi"><div class="h"><span>${esc(x.it.label||'Posten')}</span><span class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':(x.part?'~':'')+fmtV(x.v)+' '+esc(x.unit)}</span></div>
-      <div class="f">${x.cost!=null?eur(x.cost)+' · '+esc(String(x.price).replace('.',','))+' €/'+esc(x.unit):(x.price==null?'<span class="warn">Preis fehlt</span>':'')}</div>
+      <div class="f">${x.self?'zahlt selbst – nur Verbrauch, nicht in Kosten und Abschlägen':x.cost!=null?eur(x.cost)+' · '+esc(String(x.price).replace('.',','))+' €/'+esc(x.unit):(x.price==null?'<span class="warn">Preis fehlt</span>':'')}</div>
       <details><summary>Berechnung und Monatswerte</summary><div class="f">${esc(itemText(x.it))}</div>
       ${ms.length?`<table class="bo" style="font-size:13px;margin-top:4px"><tbody>${ms.map(ym=>{const o=x.mo[ym];return `<tr><td>${MONTHN[+ym.slice(5)-1]}</td><td class="${o.v<0?'warn':''}">${o.part?'~':''}${fmtV(o.v)} ${esc(x.unit)}</td>${x.it.kind==='wwsplit'?`<td class="mut">${fmt(o.share*100,1)} %${o.measured?'':' ≈'}</td>`:''}</tr>`;}).join('')}</tbody></table>`:'<div class="f">Keine Werte in diesem Jahr.</div>'}
       </details></div>`;
@@ -889,13 +889,13 @@ function billingTemplate(){
       it('Wasser',[T('22112253'),T('23481498',-1),T('22495994',-1)]),
       it('Heizung',[T('16015436')]),
       ww('other'),
-      it('Strom',[T('22151402')]),
+      Object.assign(it('Strom',[T('22151402')]),{noCost:true}),
     ]},
     {id:uid(),name:'Schneider',items:[
       it('Wasser',[T('23481498'),T('22495994')]),
       it('Heizung',[T('16015427'),T('16015433',-1),T('16015436',-1)]),
       ww('own'),
-      it('Strom',[T('62285253')]),
+      Object.assign(it('Strom',[T('62285253')]),{noCost:true}),
       it('Gas',[T('2541480020')]),
     ]},
   ]};
@@ -911,6 +911,7 @@ function billingDialog(){
         <div class="row2" style="margin-top:6px"><input type="text" inputmode="decimal" data-padv="${pi}" value="${p.advance!=null?esc(String(p.advance).replace('.',',')):''}" placeholder="Abschlag € / Monat" style="flex:1;min-width:120px"><input type="text" inputmode="decimal" data-pfix="${pi}" value="${p.fixed!=null?esc(String(p.fixed).replace('.',',')):''}" placeholder="Fixkosten € / Jahr" style="flex:1;min-width:120px"></div>`;
       p.items.forEach((it,ii)=>{
         h+=`<div style="border-top:1px solid var(--line);margin-top:10px;padding-top:8px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-il="${pi}.${ii}" value="${esc(it.label)}" placeholder="Posten, z. B. Wasser" style="flex:3"><input type="text" data-ip="${pi}.${ii}" value="${it.price!=null?esc(String(it.price).replace('.',',')):''}" placeholder="Preis (optional)" style="flex:2;min-width:90px"><button class="btn sm danger" data-idel="${pi}.${ii}" style="flex:0">✕</button></div>`;
+        h+=`<label style="display:flex;align-items:center;gap:8px;margin:6px 0 0;font-size:14px"><input type="checkbox" data-inc="${pi}.${ii}" ${it.noCost?'checked':''} style="width:auto"> zahlt selbst (nur Verbrauch zeigen, nicht abrechnen)</label>`;
         h+=`<div class="row2" style="margin-top:6px"><select data-ik="${pi}.${ii}" style="flex:1"><option value="" ${it.kind!=='wwsplit'?'selected':''}>Summe aus Zählern (+ / − / %)</option><option value="wwsplit" ${it.kind==='wwsplit'?'selected':''}>Warmwasser-Aufteilung nach Warmwassermenge</option></select></div>`;
         if(it.kind==='wwsplit'){
           const f=(k,l)=>`<div class="row2" style="margin-top:6px;align-items:center"><span class="mut" style="flex:0 0 120px;font-size:13px">${l}</span><select data-wf="${pi}.${ii}.${k}" style="flex:3">${opts(it[k])}</select></div>`;
@@ -935,6 +936,7 @@ function billingDialog(){
     document.querySelectorAll('[data-pfix]').forEach(e=>e.oninput=()=>num(e,'fixed',+e.dataset.pfix));
     document.querySelectorAll('[data-il]').forEach(e=>e.oninput=()=>{const [p,i]=at(e.dataset.il);B.parties[p].items[i].label=e.value;});
     document.querySelectorAll('[data-ip]').forEach(e=>e.oninput=()=>{const [p,i]=at(e.dataset.ip);const v=parseNum(e.value);if(e.value.trim()===''||v==null)delete B.parties[p].items[i].price;else B.parties[p].items[i].price=v;});
+    document.querySelectorAll('[data-inc]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.inc);if(e.checked)B.parties[p].items[i].noCost=true;else delete B.parties[p].items[i].noCost;});
     document.querySelectorAll('[data-ik]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.ik);const x=B.parties[p].items[i];if(e.value==='wwsplit'){x.kind='wwsplit';x.side=x.side||'own';for(const k of ['energy','warm','cold','main'])x[k]=x[k]||meters[0].id;}else{delete x.kind;if(!x.terms.length)x.terms.push({meterId:meters[0].id,sign:1,share:100});}draw();});
     document.querySelectorAll('[data-wf]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.wf);const k=e.dataset.wf.split('.')[2];if(e.value)B.parties[p].items[i][k]=e.value;else delete B.parties[p].items[i][k];});
     document.querySelectorAll('[data-wside]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.wside);B.parties[p].items[i].side=e.value;});
