@@ -31,3 +31,12 @@ Container `zaehler-server` neu starten, dann holt er die neueste `server.js` und
 ## Daten
 
 Alle Daten liegen im Docker-Volume `zaehler_app` (`daten/daten.json`, plus tägliche Kopien). Backup: in der App „Daten“ → „Komplett-Backup“.
+
+## Foto-Ordner automatisch durchsuchen
+
+Mit `PHOTO_DIR` beobachtet der Server einen Foto-Ordner (nur lesend eingebunden) und sucht Zählerfotos.
+- Vorfilter: Texterkennung (Tesseract) findet eine bekannte Zählernummer im Foto (ein verlesenes Zeichen wird toleriert). Nur Treffer gehen an das Modell.
+- Treffer landen in der normalen Warteschlange und danach in der Prüfliste der App.
+- `PHOTO_SINCE` (Standard 2025-01-01) legt fest, ab welchem Datum geprüft wird. Das Datum kommt aus dem Dateinamen (`JJJJ-MM-TT …`), sonst aus dem Änderungsdatum.
+- Neueste Fotos zuerst. Der erste Durchlauf über mehrere tausend Fotos dauert Stunden, läuft aber mit niedriger Priorität im Hintergrund. Was geprüft wurde, steht in `daten/fotoscan.json`; Fotos werden nie doppelt geprüft.
+- Ordner mit `@` oder `.` am Anfang (z. B. `@Recycle`) werden übersprungen. Es werden nur JPG-Dateien gelesen.

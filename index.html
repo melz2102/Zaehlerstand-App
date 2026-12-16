@@ -654,6 +654,7 @@ $('#btnData').onclick=()=>{
     <button class="btn" id="xcsv">📄 Tabelle als CSV (Excel) exportieren</button>
     <button class="btn" id="xjson">💾 Komplett-Backup inkl. Fotos (JSON)</button>
     <button class="btn" id="ijson">📥 Backup einspielen (ersetzt alles)</button>
+    ${localMode&&localInfo&&localInfo.fotoscan?'<div class="mut" style="font-size:13px;margin:8px 0">📂 Foto-Ordner ab '+esc(localInfo.fotoscan.since)+': '+localInfo.fotoscan.checked+' von '+localInfo.fotoscan.total+' geprüft, '+localInfo.fotoscan.hits+' Zählerfotos gefunden'+(localInfo.fotoscan.running?' (läuft)':'')+'</div>':''}
     ${me&&me.admin?'<button class="btn" id="xusers">👥 Benutzer verwalten</button>':''}
     ${me&&me.name&&!me.admin?'<button class="btn" id="xpw">🔑 Mein Passwort ändern</button>':''}
     ${localMode&&localInfo&&localInfo.auth?'<button class="btn" id="xlogout">🔒 Abmelden'+(me&&me.name?' ('+esc(me.name)+')':'')+'</button>':''}
