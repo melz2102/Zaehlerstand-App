@@ -72,3 +72,7 @@ Ist die Zählernummer auf dem Foto nicht lesbar, sucht der Server zusätzlich na
 - Passt es zu mehreren (Kalt-/Warmwasser „Optiline“), bekommt das Modell das ganze Foto und ordnet selbst zu (Farbe, Nummer).
 - Bei der Nummer ist ein verlesenes Zeichen erlaubt, außer die gelesene Zahl ist genau die Nummer eines anderen Zählers. Ist eine verlesene Nummer mehrdeutig, entscheidet das Modell.
 - Im Ordner-Modus werden quer liegende Fotos ohne Treffer zusätzlich um 90°/270° gedreht gelesen.
+
+## Proxy als eigene Anwendung
+
+`nas/docker-compose-proxy.yml` ist ein eigenständiger Caddy für alle Anwendungen auf dem NAS (Zähler-App, Immich, weitere). Er erstellt das Docker-Netz `proxy-netz`; Anwendungen, die sich dort anhängen (`networks: [default, proxy-netz]` plus `proxy-netz: external: true`), erreicht er direkt per Containername. Sonst nimmt er die NAS-Adresse oder `host.docker.internal`. So läuft der Proxy weiter, wenn eine einzelne Anwendung angehalten wird. Reihenfolge: zuerst den Proxy anlegen, dann die anderen Anwendungen ans Netz hängen.
