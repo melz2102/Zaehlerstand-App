@@ -33,7 +33,7 @@ button{font:inherit;cursor:pointer}
 .mc .s{color:var(--mut);font-size:13px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
 .panel h2{font-size:17px;margin:0 0 10px}
-.bo{width:100%;border-collapse:collapse;font-size:14px}.bo th,.bo td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}.bo th:first-child,.bo td:first-child{text-align:left}.bo td:first-child{overflow-wrap:anywhere}.bo td+td{white-space:nowrap}.bo th{text-transform:none;font-size:13px}.bo td .u{font-size:12px;color:var(--mut)}@media (max-width:440px){.bo{font-size:13px}.bo th,.bo td{padding:7px 3px}}.bo td small{display:block;color:var(--mut);font-size:12px}.bo tr.sum td{font-weight:700;border-top:2px solid var(--line)}
+.bo{width:100%;border-collapse:collapse;font-size:14px}.bo th,.bo td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}.bo th:first-child,.bo td:first-child{text-align:left}.bo td:first-child{overflow-wrap:anywhere}.bo td+td{white-space:nowrap}.bo th{text-transform:none;font-size:13px}.bo td .u{font-size:12px;color:var(--mut)}@media (max-width:440px){.bo{font-size:13px}.bo th,.bo td{padding:7px 3px}}.bo td small{white-space:normal;display:block;color:var(--mut);font-size:12px}.bo tr.sum td{font-weight:700;border-top:2px solid var(--line)}
 .bi{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0}.bi .h{display:flex;justify-content:space-between;gap:8px;font-weight:600}.bi .f{color:var(--mut);font-size:12px;margin-top:4px}.bi details{margin-top:6px}.bi summary{font-size:13px;color:var(--mut);cursor:pointer}
 .rep table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}.rep th,.rep td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right}.rep th:first-child,.rep td:first-child{text-align:left}.rep h4{margin:12px 0 2px}
 #printarea{display:none}
@@ -793,6 +793,46 @@ function billingTables(year,withMonths){
   }
   return h;
 }
+/* Abschläge: gezahlt bis heute gegen Kosten derselben Monate, Hochrechnung fürs Jahr, Vorschlag */
+function advanceCalc(year,B){
+  const now=new Date(),y=+year,cache={};
+  const paidMonths=y<now.getFullYear()?12:y>now.getFullYear()?0:now.getMonth()+1;
+  const prev=String(y-1);
+  return B.map(b=>{
+    const adv=typeof b.p.advance==='number'?b.p.advance:null,fix=typeof b.p.fixed==='number'?b.p.fixed:0;
+    // Kosten je Monat (nur Monate mit Werten) und Hochrechnung für fehlende Monate
+    let costData=0,forecastAdd=0,lastData=0;const costByM={};
+    for(const x of b.items){
+      if(x.price==null)continue;
+      const prevMo=itemMonthly(x.it,cache);
+      const have=b.months.filter(ym=>x.mo[ym]);
+      const avg=have.length?have.reduce((a,ym)=>a+x.mo[ym].v,0)/have.length:0;
+      b.months.forEach((ym,i)=>{
+        if(x.mo[ym]){const c=x.mo[ym].v*x.price;costByM[i]=(costByM[i]||0)+c;costData+=c;lastData=Math.max(lastData,i+1);}
+        else{const py=prevMo[prev+ym.slice(4)];forecastAdd+=(py?py.v:avg)*x.price;}
+      });
+    }
+    const nData=lastData;                                   // Monate Januar … letzter Monat mit Werten
+    const costUpTo=Object.entries(costByM).filter(([i])=>+i<nData).reduce((a,[,c])=>a+c,0)+fix*nData/12;
+    const paid=adv!=null?adv*nData:null;
+    const forecast=costData+forecastAdd+fix;
+    return {b,adv,fix,nData,paidMonths,costUpTo,paid,diff:paid!=null?paid-costUpTo:null,forecast,proposal:Math.ceil(forecast/12)};
+  });
+}
+function advanceTable(year,B){
+  const A=advanceCalc(year,B);
+  if(!A.some(a=>a.adv!=null||a.fix))return '';
+  const row=(l,f,cls='')=>`<tr class="${cls}"><td>${l}</td>${A.map(a=>`<td>${f(a)}</td>`).join('')}</tr>`;
+  const n=A.reduce((m,a)=>Math.max(m,a.nData),0);
+  let h=`<table class="bo"><thead><tr><th></th>${A.map(a=>`<th>${esc(a.b.p.name||'Partei')}</th>`).join('')}</tr></thead><tbody>`;
+  h+=row('Abschlag pro Monat',a=>a.adv!=null?eur(a.adv):'–');
+  h+=row(`Gezahlt Jan–${MONTHN[Math.max(0,n-1)]}`,a=>a.paid!=null?eur(a.paid)+`<small>${a.nData} Monate</small>`:'–');
+  h+=row('Kosten in diesen Monaten',a=>eur(a.costUpTo)+(a.fix?`<small>inkl. Fixkosten ${eur(a.fix*a.nData/12)}</small>`:''));
+  h+=row('Stand',a=>a.diff==null?'–':a.diff>=0?`<span style="color:var(--ok,#2e7d32)">${eur(a.diff)}</span><small>Guthaben</small>`:`<span class="warn">${eur(-a.diff)}</span><small>Nachzahlung</small>`,'sum');
+  h+=row(`Hochrechnung ${year}`,a=>eur(a.forecast)+`<small>${a.nData<12?(12-a.nData)+' Monate geschätzt':'vollständig'}</small>`);
+  h+=row('Vorschlag Abschlag',a=>`<b>${eur(a.proposal)}</b><small>pro Monat${a.adv!=null&&a.adv>0?' ('+(a.proposal>=a.adv?'+':'')+fmt((a.proposal-a.adv)/a.adv*100,0)+' %)':''}</small>`);
+  return h+'</tbody></table>';
+}
 /* Übersicht: Posten (Zeilen) × Parteien (Spalten) – Verbrauch groß, Kosten klein */
 function billingOverview(B){
   const labels=[];for(const b of B)for(const x of b.items){const l=x.it.label||'Posten';if(!labels.includes(l))labels.push(l);}
@@ -830,6 +870,8 @@ function billingView(selY,ys){
   let h=`<div class="panel"><h2>🧾 Abrechnung ${esc(year||'')}</h2>${selY==='alle'?'<div class="mut" style="font-size:13px;margin-bottom:6px">Jahr oben wählen – gezeigt wird '+esc(year||'')+'.</div>':''}`;
   h+='<div class="tw">'+billingOverview(B)+'</div>';
   h+=`<div class="mut" style="font-size:12px;margin-top:8px">~ = nicht alle Monate vollständig erfasst · Kosten ohne Grundgebühren</div></div>`;
+  const at=year?advanceTable(year,B):'';
+  h+=`<div class="panel"><h2>💶 Abschläge ${esc(year||'')}</h2>`+(at?'<div class="tw">'+at+'</div><div class="mut" style="font-size:12px;margin-top:8px">Verglichen werden die Monate, für die Zählerstände vorliegen. Hochrechnung: fehlende Monate wie im Vorjahr, sonst Durchschnitt. Vorschlag = Hochrechnung ÷ 12, aufgerundet.</div>':'<div class="mut" style="font-size:14px">Trage unter „⚙️ Parteien und Posten bearbeiten“ bei jeder Partei den monatlichen Abschlag ein (optional auch Fixkosten pro Jahr, z. B. Anteil an Grundgebühren).</div>')+'</div>';
   h+=`<div class="panel"><h2>Details</h2><div class="chips">${B.map(b=>`<button class="chip ${selParty===b.p.id?'on':''}" data-party="${b.p.id}">👤 ${esc(b.p.name||'Partei')}</button>`).join('')}</div>`;
   const b=B.find(x=>x.p.id===selParty);
   h+=b?billingDetails(b):'<div class="mut" style="font-size:14px">Partei antippen, um Berechnung und Monatswerte zu sehen.</div>';
@@ -865,7 +907,8 @@ function billingDialog(){
     let h='<h3>⚙️ Parteien und Posten</h3><div class="mut" style="font-size:13px">Ein Posten ist die Summe von Zählern: <b>+</b> zählt dazu, <b>−</b> zieht ab (z. B. Hauptzähler − Unterzähler). Mit dem Anteil in % teilst du einen Zähler auf, z. B. 50 % für jede Partei. Kein Preis eingetragen = Preis des Zählers.</div>';
     if(!B.parties.length)h+=`<div class="row2"><button class="btn pri" id="btpl">Vorlage Taubert / Schneider laden</button></div>`;
     B.parties.forEach((p,pi)=>{
-      h+=`<div class="panel" style="margin-top:12px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-pn="${pi}" value="${esc(p.name)}" placeholder="Name der Partei" style="flex:3"><button class="btn sm danger" data-pdel="${pi}" style="flex:0">✕</button></div>`;
+      h+=`<div class="panel" style="margin-top:12px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-pn="${pi}" value="${esc(p.name)}" placeholder="Name der Partei" style="flex:3"><button class="btn sm danger" data-pdel="${pi}" style="flex:0">✕</button></div>
+        <div class="row2" style="margin-top:6px"><input type="text" inputmode="decimal" data-padv="${pi}" value="${p.advance!=null?esc(String(p.advance).replace('.',',')):''}" placeholder="Abschlag € / Monat" style="flex:1;min-width:120px"><input type="text" inputmode="decimal" data-pfix="${pi}" value="${p.fixed!=null?esc(String(p.fixed).replace('.',',')):''}" placeholder="Fixkosten € / Jahr" style="flex:1;min-width:120px"></div>`;
       p.items.forEach((it,ii)=>{
         h+=`<div style="border-top:1px solid var(--line);margin-top:10px;padding-top:8px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-il="${pi}.${ii}" value="${esc(it.label)}" placeholder="Posten, z. B. Wasser" style="flex:3"><input type="text" data-ip="${pi}.${ii}" value="${it.price!=null?esc(String(it.price).replace('.',',')):''}" placeholder="Preis (optional)" style="flex:2;min-width:90px"><button class="btn sm danger" data-idel="${pi}.${ii}" style="flex:0">✕</button></div>`;
         h+=`<div class="row2" style="margin-top:6px"><select data-ik="${pi}.${ii}" style="flex:1"><option value="" ${it.kind!=='wwsplit'?'selected':''}>Summe aus Zählern (+ / − / %)</option><option value="wwsplit" ${it.kind==='wwsplit'?'selected':''}>Warmwasser-Aufteilung nach Warmwassermenge</option></select></div>`;
@@ -887,6 +930,9 @@ function billingDialog(){
     layer(h);
     const at=s=>s.split('.').map(Number);
     document.querySelectorAll('[data-pn]').forEach(e=>e.oninput=()=>{B.parties[+e.dataset.pn].name=e.value;});
+    const num=(e,k,i)=>{const v=parseNum(e.value);if(e.value.trim()===''||v==null)delete B.parties[i][k];else B.parties[i][k]=v;};
+    document.querySelectorAll('[data-padv]').forEach(e=>e.oninput=()=>num(e,'advance',+e.dataset.padv));
+    document.querySelectorAll('[data-pfix]').forEach(e=>e.oninput=()=>num(e,'fixed',+e.dataset.pfix));
     document.querySelectorAll('[data-il]').forEach(e=>e.oninput=()=>{const [p,i]=at(e.dataset.il);B.parties[p].items[i].label=e.value;});
     document.querySelectorAll('[data-ip]').forEach(e=>e.oninput=()=>{const [p,i]=at(e.dataset.ip);const v=parseNum(e.value);if(e.value.trim()===''||v==null)delete B.parties[p].items[i].price;else B.parties[p].items[i].price=v;});
     document.querySelectorAll('[data-ik]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.ik);const x=B.parties[p].items[i];if(e.value==='wwsplit'){x.kind='wwsplit';x.side=x.side||'own';for(const k of ['energy','warm','cold','main'])x[k]=x[k]||meters[0].id;}else{delete x.kind;if(!x.terms.length)x.terms.push({meterId:meters[0].id,sign:1,share:100});}draw();});
@@ -932,7 +978,7 @@ function reportHtml(year){
   if(R.anyCost)h+=`<tr class="sum"><td><b>Summe Kosten</b></td><td></td><td></td><td></td><td><b>${eur(R.total)}</b></td><td></td></tr>`;
   h+=`</tbody></table><h4>Verbrauch pro Monat</h4><table><thead><tr><th>Monat</th>${R.rows.map(r=>`<th>${esc(shortN(r.m))}<br>${esc(r.m.unit)}</th>`).join('')}</tr></thead><tbody>`;
   R.months.forEach((ym,i)=>{h+=`<tr><td>${MONTHN[i]}</td>${R.rows.map(r=>{const o=r.per[ym];return `<td>${o?(o.days<dim(ym)*0.97?'~':'')+fmtV(o.v):'–'}</td>`;}).join('')}</tr>`;});
-  if(billing&&billing.parties&&billing.parties.length)h+=`</tbody></table><h4 style="margin-top:16px">Abrechnung nach Parteien</h4>`+billingOverview(billingCalc(year))+`<table><tbody>`;
+  if(billing&&billing.parties&&billing.parties.length){const BB=billingCalc(year),at=advanceTable(year,BB);h+=`</tbody></table><h4 style="margin-top:16px">Abrechnung nach Parteien</h4>`+billingOverview(BB)+(at?`<h4 style="margin-top:12px">Abschläge</h4>`+at:'')+`<table><tbody>`;}
   h+=`</tbody></table><div class="mut" style="font-size:11px">Der Verbrauch zwischen zwei Ablesungen ist gleichmäßig auf die Tage verteilt. ~ = Monat nur teilweise abgedeckt. Kosten = Verbrauch × Preis pro Einheit (ohne Grundgebühr).</div>`;
   return h;
 }

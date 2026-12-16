@@ -64,8 +64,9 @@ function isId(x) { return typeof x === 'string' && x.length > 0 && x.length < 80
 function cleanBilling(b) {
   if (!b || typeof b !== 'object' || !Array.isArray(b.parties)) return null;
   const txt = (v, n) => String(v == null ? '' : v).slice(0, n);
+  const money = v => (typeof v === 'number' && isFinite(v) && v >= 0 && v < 1e7 ? Math.round(v * 100) / 100 : undefined);
   const parties = b.parties.slice(0, 8).filter(x => x && isId(x.id)).map(x => ({
-    id: x.id, name: txt(x.name, 60),
+    id: x.id, name: txt(x.name, 60), advance: money(x.advance), fixed: money(x.fixed),
     items: (Array.isArray(x.items) ? x.items : []).slice(0, 15).filter(i => i && isId(i.id)).map(i => {
       const o = { id: i.id, label: txt(i.label, 60), terms: (Array.isArray(i.terms) ? i.terms : []).slice(0, 12).filter(t => t && isId(t.meterId)).map(t => ({
         meterId: t.meterId, sign: t.sign === -1 ? -1 : 1, share: Math.max(0, Math.min(100, Number(t.share) || 0)),
