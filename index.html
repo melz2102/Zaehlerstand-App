@@ -33,7 +33,7 @@ button{font:inherit;cursor:pointer}
 .mc .s{color:var(--mut);font-size:13px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
 .panel h2{font-size:17px;margin:0 0 10px}
-.bo{width:100%;border-collapse:collapse;font-size:14px}.bo th,.bo td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}.bo th:first-child,.bo td:first-child{text-align:left}.bo td small{display:block;color:var(--mut);font-size:12px}.bo tr.sum td{font-weight:700;border-top:2px solid var(--line)}
+.bo{width:100%;border-collapse:collapse;font-size:14px}.bo th,.bo td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}.bo th:first-child,.bo td:first-child{text-align:left}.bo td:first-child{overflow-wrap:anywhere}.bo td+td{white-space:nowrap}.bo th{text-transform:none;font-size:13px}.bo td .u{font-size:12px;color:var(--mut)}@media (max-width:440px){.bo{font-size:13px}.bo th,.bo td{padding:7px 3px}}.bo td small{display:block;color:var(--mut);font-size:12px}.bo tr.sum td{font-weight:700;border-top:2px solid var(--line)}
 .bi{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0}.bi .h{display:flex;justify-content:space-between;gap:8px;font-weight:600}.bi .f{color:var(--mut);font-size:12px;margin-top:4px}.bi details{margin-top:6px}.bi summary{font-size:13px;color:var(--mut);cursor:pointer}
 .rep table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}.rep th,.rep td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right}.rep th:first-child,.rep td:first-child{text-align:left}.rep h4{margin:12px 0 2px}
 #printarea{display:none}
@@ -796,12 +796,12 @@ function billingTables(year,withMonths){
 /* Übersicht: Posten (Zeilen) × Parteien (Spalten) – Verbrauch groß, Kosten klein */
 function billingOverview(B){
   const labels=[];for(const b of B)for(const x of b.items){const l=x.it.label||'Posten';if(!labels.includes(l))labels.push(l);}
-  let h=`<table class="bo"><thead><tr><th></th>${B.map(b=>`<th>👤 ${esc(b.p.name||'Partei')}</th>`).join('')}</tr></thead><tbody>`;
+  let h=`<table class="bo"><thead><tr><th></th>${B.map(b=>`<th>${esc(b.p.name||'Partei')}</th>`).join('')}</tr></thead><tbody>`;
   for(const l of labels){
     h+=`<tr><td>${esc(l)}</td>`+B.map(b=>{
       const xs=b.items.filter(x=>(x.it.label||'Posten')===l);
       if(!xs.length)return '<td class="mut">–</td>';
-      return '<td>'+xs.map(x=>`<span class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':(x.part?'~':'')+fmtV(x.v)+' '+esc(x.unit)}</span><small>${x.cost!=null?eur(x.cost):(x.price==null?'Preis fehlt':'')}</small>`).join('')+'</td>';
+      return '<td>'+xs.map(x=>`<span class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':(x.part?'~':'')+fmtV(x.v)+' <span class="u">'+esc(x.unit)+'</span>'}</span><small>${x.cost!=null?eur(x.cost):(x.price==null?'Preis fehlt':'')}</small>`).join('')+'</td>';
     }).join('')+'</tr>';
   }
   h+=`<tr class="sum"><td>Kosten gesamt</td>${B.map(b=>`<td>${b.anyCost?eur(b.total):'–'}</td>`).join('')}</tr></tbody></table>`;
