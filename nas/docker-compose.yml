@@ -53,6 +53,13 @@ services:
       PHOTO_DIR: "/fotos"
       PHOTO_SINCE: "2025-01-01"
       PHOTO_SCAN_MIN: "10"
+      # Zählerfotos über die Texterkennung von Immich finden (besser als die eigene Suche im Foto-Ordner).
+      # API-Schlüssel in Immich anlegen: Kontoeinstellungen -> API-Schlüssel. Leer lassen = Immich nicht nutzen, dann wird der Foto-Ordner durchsucht.
+      IMMICH_URL: "http://192.168.178.40:2283"
+      IMMICH_API_KEY: ""
+      # Gefundene Zählerfotos in Immich in dieses Album legen ("" = kein Album) und aus der Zeitleiste ins Archiv verschieben ("0" = nicht archivieren)
+      IMMICH_ALBUM: "Zähler"
+      IMMICH_ARCHIVE: "1"
       # Tägliche Sicherung (die letzten 30 Tage bleiben erhalten)
       BACKUP_DIR: "/backup"
       # Erinnerung aufs Handy, wenn am 1. und 5. des Monats noch keine Zählerstände erfasst sind (kostenlos über die App "ntfy").

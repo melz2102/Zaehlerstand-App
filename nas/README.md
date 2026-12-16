@@ -55,3 +55,12 @@ Der Proxy kann weitere Anwendungen auf dem NAS unter eigenen Subdomains veröffe
 - `FOTO_DOMAIN` → Immich auf `NAS_IP:2283`
 - `BAU_DOMAIN` → Baustellen-Verwaltung auf `NAS_IP:BAU_PORT`, mit zusätzlichem Passwortschutz (`BAU_USER`/`BAU_PASSWORT`, `AUS` = ohne)
 Beim Domain-Anbieter für jede Subdomain einen CNAME auf die Hauptdomain anlegen. Die FRITZ!Box-Portfreigaben bleiben unverändert.
+
+## Zählerfotos über Immich finden
+
+Mit `IMMICH_URL` und `IMMICH_API_KEY` fragt der Server Immich nach Fotos, deren Texterkennung (OCR) eine Zählernummer enthält, statt den Foto-Ordner selbst zu durchsuchen.
+- Treffer werden mit den OCR-Texten von Immich nachgeprüft (höchstens ein Zeichen Abweichung), das Original geladen, gedreht und um die Seriennummer herum ausgeschnitten, dann wie gewohnt in die Warteschlange gestellt.
+- Schon erfasste Stände (Zähler + Tag ±1) werden übersprungen.
+- Gefundene Zählerfotos kommen in Immich in das Album `IMMICH_ALBUM` (Standard „Zähler“) und werden archiviert (`IMMICH_ARCHIVE`, „0“ = nicht).
+- API-Schlüssel mit den Rechten: asset.read, asset.download, asset.update, album.read, album.create, albumAsset.create (oder „Alle“).
+- Neue Fotos erscheinen erst, wenn Immich sie eingelesen und die Texterkennung durchlaufen hat.

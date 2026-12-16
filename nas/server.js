@@ -302,7 +302,7 @@ async function runWorker() {
         const d = await loadData();
         const last = lastValues(d);
         const meters = d.meters.map(m => ({ id: m.id, name: m.name, unit: m.unit, last: last[m.id] }));
-        const ms = j.onlyMeter ? meters.filter(m => m.id === j.onlyMeter) : meters;
+        const ms = j.onlyMeter ? meters.filter(m => m.id === j.onlyMeter) : Array.isArray(j.meterIds) ? meters.filter(m => j.meterIds.includes(m.id)) : meters;
         const r = await recognize(j.image, ms.length ? ms : meters);
         // Automatisch gefundene Fotos, deren Stände schon erfasst sind, gar nicht erst zur Prüfung vorlegen
         if (j.source && r.readings.length && r.readings.every(x => x.meterId && hasReading(d, x.meterId, j.date))) j.drop = true;
@@ -325,12 +325,19 @@ const PHOTO_DIR = process.env.PHOTO_DIR || '';
 const PHOTO_SINCE = /^\d{4}-\d\d-\d\d$/.test(process.env.PHOTO_SINCE || '') ? process.env.PHOTO_SINCE : '2025-01-01';
 const PHOTO_SCAN_MIN = Math.max(1, parseInt(process.env.PHOTO_SCAN_MIN || '10', 10));
 const SCAN_FILE = process.env.SCAN_FILE || path.join(path.dirname(DATA_FILE), 'fotoscan.json');
-const scan = { enabled: !!PHOTO_DIR, running: false, total: 0, remaining: 0, checked: 0, hits: 0, dups: 0, errors: 0, lastRun: null, current: '' };
+const IMMICH_URL = (process.env.IMMICH_URL || '').replace(/\/+$/, '');
+const IMMICH_API_KEY = process.env.IMMICH_API_KEY || '';
+const IMMICH_ON = !!(IMMICH_URL && IMMICH_API_KEY);
+const IMMICH_ALBUM = process.env.IMMICH_ALBUM === undefined ? 'Zähler' : process.env.IMMICH_ALBUM;
+const IMMICH_ARCHIVE = process.env.IMMICH_ARCHIVE !== '0';
+const scan = { source: IMMICH_ON ? 'immich' : 'ordner', error: null, enabled: !!PHOTO_DIR || IMMICH_ON, running: false, total: 0, remaining: 0, checked: 0, hits: 0, dups: 0, errors: 0, lastRun: null, current: '' };
 let scanState = { done: {} };
 try { scanState = JSON.parse(fs.readFileSync(SCAN_FILE, 'utf8')); if (!scanState.done) scanState = { done: {} }; } catch (e) {}
-scan.checked = Object.keys(scanState.done).length;
-scan.hits = Object.values(scanState.done).filter(x => x === 1).length;
-scan.dups = Object.values(scanState.done).filter(x => x === 3).length;
+if (!scanState.immich) scanState.immich = {};
+const scanMap = () => (IMMICH_ON ? scanState.immich : scanState.done);
+scan.checked = Object.keys(scanMap()).length;
+scan.hits = Object.values(scanMap()).filter(x => x === 1).length;
+scan.dups = Object.values(scanMap()).filter(x => x === 3).length;
 async function saveScan() {
   await fsp.mkdir(path.dirname(SCAN_FILE), { recursive: true });
   const tmp = SCAN_FILE + '.tmp';
@@ -403,6 +410,7 @@ function hasSerial(flat, s) {
   }
   return false;
 }
+const hasJob = (meterId, date) => jobs.some(j => j.onlyMeter === meterId && j.date === date);
 const hasReading = (d, meterId, date) => d.readings.some(r => r.meterId === meterId && Math.abs(Date.parse(r.date) - Date.parse(date)) <= 864e5);
 async function cropAround(img, box, outFile) {
   const { w: W, h: H } = await imSize(img);
@@ -439,7 +447,7 @@ async function scanPhotos() {
         const found = d.meters.map(m => ({ m, sv: serialDigits(m.name) })).filter(x => x.sv.length >= 6 && hasSerial(flat, x.sv));
         let state = 0;
         if (found.length) {
-          const fresh = found.filter(x => !hasReading(d, x.m.id, f.date));
+          const fresh = found.filter(x => !hasReading(d, x.m.id, f.date) && !hasJob(x.m.id, f.date));
           if (!fresh.length) { state = 3; scan.dups++; }
           for (const x of fresh) {
             let imgFile = null; const box = findSerialBox(words, x.sv);
@@ -470,6 +478,164 @@ async function scanPhotos() {
     scan.current = ''; scan.lastRun = Date.now();
   } catch (e) {
     console.warn('Foto-Ordner:', e.message);
+  } finally { scan.running = false; }
+}
+
+
+/* ------------------------------------------------------------------ Immich: Zählerfotos über die Texterkennung (OCR) von Immich finden */
+async function immichApi(method, p, body, raw) {
+  const r = await fetch(IMMICH_URL + '/api' + p, {
+    method, headers: { 'x-api-key': IMMICH_API_KEY, 'accept': raw ? '*/*' : 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(raw ? 300000 : 60000),
+  });
+  if (!r.ok) {
+    let msg = ''; try { msg = (await r.json()).message; } catch (e) {}
+    const err = new Error(`Immich ${method} ${p}: ${r.status}${msg ? ' ' + msg : ''}`); err.status = r.status; throw err;
+  }
+  if (raw) return Buffer.from(await r.arrayBuffer());
+  const t = await r.text(); return t ? JSON.parse(t) : null;
+}
+// Suchbegriffe je Zähler: Seriennummer am Stück und, falls im Namen mit Leerzeichen geschrieben, auch so
+function meterQueries(m) {
+  const sv = serialDigits(m.name);
+  if (sv.length < 6) return null;
+  const raw = (String(m.name).match(/(\d[\d ]{4,}\d)\s*\)?\s*$/) || [])[1] || sv;
+  return { sv, queries: [...new Set([sv, raw.trim()])] };
+}
+async function immichSearchOcr(text) {
+  const out = []; let cursor;
+  for (let i = 0; i < 20; i++) { // höchstens 20 Seiten à 250
+    const body = { filter: { ocr: { matches: text }, takenAt: { gte: PHOTO_SINCE + 'T00:00:00.000Z' } }, size: 250, withExif: true };
+    if (cursor) body.cursor = cursor;
+    let res;
+    try { res = await immichApi('POST', '/search/metadata', body); }
+    catch (e) {
+      if (e.status !== 400 || i) throw e; // ältere Immich-Versionen kennen "filter" noch nicht
+      res = await immichApi('POST', '/search/metadata', { ocr: text, takenAfter: PHOTO_SINCE + 'T00:00:00.000Z', size: 250, withExif: true });
+      out.push(...((res.assets && res.assets.items) || [])); break;
+    }
+    out.push(...((res.assets && res.assets.items) || []));
+    cursor = res.assets && res.assets.nextCursor;
+    if (!cursor) break;
+  }
+  return out;
+}
+const assetDate = a => {
+  const s = a.localDateTime || (a.exifInfo && a.exifInfo.dateTimeOriginal) || a.fileCreatedAt || '';
+  return /^\d{4}-\d\d-\d\d/.test(s) ? s.slice(0, 10) : null;
+};
+// Rahmen (0–1) um die Seriennummer aus den OCR-Boxen von Immich
+function ocrBoxFor(ocr, sv) {
+  const norm = t => String(t || '').replace(/[^0-9A-Za-z]/g, '');
+  const boxOf = list => {
+    const xs = list.flatMap(o => [o.x1, o.x2, o.x3, o.x4]), ys = list.flatMap(o => [o.y1, o.y2, o.y3, o.y4]);
+    const x0 = Math.min(...xs), y0 = Math.min(...ys);
+    return { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 };
+  };
+  const whole = ocr.filter(o => hasSerial(norm(o.text), sv));
+  if (whole.length) return boxOf([whole[0]]);
+  const parts = ocr.filter(o => { const t = norm(o.text); return t.length >= 3 && /\d/.test(t) && sv.includes(t); });
+  return parts.length ? boxOf(parts) : null;
+}
+let immichAlbumId = null;
+async function immichFile(assetIds) {
+  if (!assetIds.length) return;
+  try {
+    if (IMMICH_ALBUM) {
+      if (!immichAlbumId) {
+        const list = await immichApi('GET', '/albums?name=' + encodeURIComponent(IMMICH_ALBUM));
+        const own = (list || []).find(a => a.albumName === IMMICH_ALBUM);
+        immichAlbumId = own ? own.id : (await immichApi('POST', '/albums', { albumName: IMMICH_ALBUM, description: 'Automatisch von der Zählerstand-App gefüllt' })).id;
+      }
+      await immichApi('PUT', `/albums/${immichAlbumId}/assets`, { ids: assetIds });
+    }
+    if (IMMICH_ARCHIVE) await immichApi('PUT', '/assets', { ids: assetIds, visibility: 'archive' });
+  } catch (e) { console.warn('Immich Album/Archiv:', e.message); }
+}
+async function scanImmich() {
+  if (!IMMICH_ON || scan.running) return;
+  scan.running = true;
+  try {
+    if (IM === null) await detectMagick();
+    const d0 = await loadData();
+    const cands = new Map(); // assetId -> { a, meters: [] }
+    for (const m of d0.meters) {
+      const q = meterQueries(m); if (!q) continue;
+      for (const text of q.queries) {
+        for (const a of await immichSearchOcr(text)) {
+          if (a.type && a.type !== 'IMAGE') continue;
+          if (a.id in scanState.immich) continue;
+          const c = cands.get(a.id) || { a, meters: [] };
+          if (!c.meters.some(x => x.m.id === m.id)) c.meters.push({ m, sv: q.sv });
+          cands.set(a.id, c);
+        }
+      }
+    }
+    scan.remaining = cands.size; scan.total = Object.keys(scanState.immich).length + cands.size; scan.error = null;
+    if (cands.size) console.log(`[${new Date().toLocaleString('de-DE')}] Immich: ${cands.size} neue Fotos mit Zählernummer (ab ${PHOTO_SINCE})`);
+    const toFile = [];
+    for (const [id, c] of cands) {
+      scan.current = c.a.originalFileName || id;
+      const tmps = [];
+      let state = 0;
+      try {
+        const date = assetDate(c.a);
+        if (!date || date < PHOTO_SINCE) { scanState.immich[id] = 0; scan.remaining--; continue; }
+        const ocr = (await immichApi('GET', `/assets/${id}/ocr`)) || [];
+        const flat = ocr.map(o => o.text).join('').replace(/[^0-9A-Za-z]/g, '');
+        const sure = c.meters.filter(x => hasSerial(flat, x.sv)); // Immich sucht unscharf: selbst nachprüfen
+        if (sure.length) {
+          toFile.push(id);
+          const d = await loadData();
+          const fresh = sure.filter(x => !hasReading(d, x.m.id, date) && !hasJob(x.m.id, date));
+          if (!fresh.length) { state = 3; scan.dups++; }
+          else {
+            const orig = path.join(os.tmpdir(), 'zs-im-' + crypto.randomBytes(6).toString('hex')); tmps.push(orig);
+            await fsp.writeFile(orig, await immichApi('GET', `/assets/${id}/original`, null, true));
+            let work = orig;
+            if (IM) {
+              work = orig + '.jpg'; tmps.push(work);
+              await run(IM, [orig + '[0]', '-auto-orient', '-resize', '2400x2400>', '-quality', '92', work], 120000);
+            }
+            let fullSent = false;
+            for (const x of fresh) {
+              let imgFile = work; const nb = ocrBoxFor(ocr, x.sv);
+              if (IM && nb) {
+                try {
+                  const { w: W, h: H } = await imSize(work);
+                  const crop = path.join(os.tmpdir(), 'zs-crop-' + crypto.randomBytes(6).toString('hex') + '.jpg'); tmps.push(crop);
+                  await cropAround(work, { x: nb.x * W, y: nb.y * H, w: Math.max(nb.w * W, 20), h: Math.max(nb.h * H, 10) }, crop);
+                  imgFile = crop;
+                } catch (e) {}
+              }
+              if (imgFile === work) { if (fullSent) continue; fullSent = true; } // ganzes Foto nur einmal schicken
+              const buf = await fsp.readFile(imgFile);
+              const mime = IM ? 'image/jpeg' : (c.a.originalMimeType || 'image/jpeg');
+              const j = { id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), date, status: 'pending', created: Date.now(), image: `data:${mime};base64,` + buf.toString('base64'), source: 'immich:' + (c.a.originalFileName || id), immichId: id };
+              if (imgFile !== work || fresh.length === 1) j.onlyMeter = x.m.id;
+              else j.meterIds = fresh.map(y => y.m.id);
+              jobs.push(j); await saveJobs(); runWorker();
+              console.log(`[${new Date().toLocaleString('de-DE')}] Zählerfoto aus Immich: ${c.a.originalFileName || id} (${x.m.name}${imgFile !== work ? ', Ausschnitt' : ''})`);
+            }
+            state = 1; scan.hits++;
+          }
+        }
+        scanState.immich[id] = state; scan.checked++;
+        // dasselbe Foto nicht noch einmal über den Ordner prüfen
+        if (c.a.originalFileName) for (const k of Object.keys(scanState.done)) if (k.endsWith(c.a.originalFileName)) scanState.done[k] = state;
+      } catch (e) {
+        console.warn('Immich-Foto', id, e.message);
+        if (e.status === 401 || e.status === 403) { scan.error = 'Immich lehnt den API-Schlüssel ab (fehlende Berechtigung?)'; break; }
+        scanState.immich[id] = 2; scan.errors++;
+      } finally { for (const t of tmps) fsp.unlink(t).catch(() => {}); }
+      scan.remaining--;
+    }
+    await immichFile(toFile);
+    await saveScan();
+    scan.current = ''; scan.lastRun = Date.now();
+  } catch (e) {
+    scan.error = e.status === 401 ? 'Immich: API-Schlüssel ungültig' : e.status === 403 ? 'Immich: dem API-Schlüssel fehlen Rechte' : 'Immich nicht erreichbar: ' + e.message;
+    console.warn(scan.error);
   } finally { scan.running = false; }
 }
 
@@ -773,7 +939,7 @@ const server = http.createServer(async (req, res) => {
       const o = await ollamaStatus();
       let tess = false;
       await new Promise(r => execFile('tesseract', ['--version'], err => { tess = !err; r(); }));
-      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON, backup: backupInfo.enabled ? { last: backupInfo.last, count: backupInfo.count, error: backupInfo.error } : null, push: !!NTFY_URL, fotoscan: scan.enabled ? { since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, dups: scan.dups, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
+      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, auth: AUTH_ON, backup: backupInfo.enabled ? { last: backupInfo.last, count: backupInfo.count, error: backupInfo.error } : null, push: !!NTFY_URL, fotoscan: scan.enabled ? { source: scan.source, error: scan.error, since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, dups: scan.dups, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
     }
     if (req.method === 'POST' && url.pathname === '/api/erkennen') {
       const p = JSON.parse(await readBody(req));
@@ -844,7 +1010,10 @@ server.listen(PORT, HOST, async () => {
     setTimeout(backupTick, 60000); setInterval(backupTick, 30 * 60e3);
   }
   if (NTFY_URL) { console.log(`Erinnerung: an den Tagen ${REMIND_DAYS.join(', ')} des Monats, falls noch nichts erfasst ist`); setTimeout(remindTick, 90000); setInterval(remindTick, 30 * 60e3); }
-  if (PHOTO_DIR) {
+  if (IMMICH_ON) {
+    console.log(`Zählerfotos über Immich (${IMMICH_URL}) ab ${PHOTO_SINCE}, Suche alle ${PHOTO_SCAN_MIN} Min.${IMMICH_ALBUM ? ', Album "' + IMMICH_ALBUM + '"' : ''}${IMMICH_ARCHIVE ? ', archivieren' : ''}` + (PHOTO_DIR ? ' – der Foto-Ordner wird dann nicht zusätzlich durchsucht' : ''));
+    setTimeout(scanImmich, 20000); setInterval(scanImmich, PHOTO_SCAN_MIN * 60e3);
+  } else if (PHOTO_DIR) {
     console.log(`Foto-Ordner: ${PHOTO_DIR} (ab ${PHOTO_SINCE}, Suche alle ${PHOTO_SCAN_MIN} Min.)`);
     setTimeout(scanPhotos, 20000); setInterval(scanPhotos, PHOTO_SCAN_MIN * 60e3);
   }
