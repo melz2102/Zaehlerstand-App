@@ -1199,7 +1199,7 @@ function woodDialog(addNew){
         const py=[...new Set(B.elecYear.map(e=>e.year))].filter(y=>y<elY).sort().pop();
         B.elecYear.push({id:uid(),year:elY,name:'Heizung gesamt (Shelly)',to:'total'});
         if(py)for(const e of B.elecYear.filter(e=>e.year===py&&e.to!=='total'))B.elecYear.push({...e,id:uid(),year:elY}); // Pumpen vom Vorjahr übernehmen
-        else{const tb=parties.find(p=>/taubert/i.test(p.name||''));B.elecYear.push({id:uid(),year:elY,name:'WWB-Pumpe',to:'ww'});if(tb)B.elecYear.push({id:uid(),year:elY,name:'Heizkreispumpe '+tb.name,to:tb.id});}}
+        else{B.elecYear.push({id:uid(),year:elY,name:'WWB-Pumpe',to:'ww'});for(const pp of parties)B.elecYear.push({id:uid(),year:elY,name:'Heizkreispumpe '+(pp.name||'Partei'),to:pp.id});}}
       h+=`<details class="det" id="wsh" ${shOpen?'open':''} style="margin-top:14px"><summary>⚡ Heizungsstrom pro Jahr</summary>
         <div class="mut" style="font-size:12px;margin-top:4px">Gesamtwert vom Shelly fürs ganze Jahr. Pumpen ohne eigene Messung mit Leistung × Laufzeit herausrechnen: die WWB-Pumpe wird wie das Warmwasser aufgeteilt, eine Heizkreispumpe zahlt nur ihre Partei. Der Rest zählt zum Wärmepreis.</div>
         ${fld('Strompreis € / kWh',`<input type="text" inputmode="decimal" data-sp value="${v(EC.price)}" placeholder="z. B. 0,32 – Arbeitspreis" style="margin-top:4px">`)}
