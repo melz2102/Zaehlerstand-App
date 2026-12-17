@@ -54,9 +54,10 @@ tr.row{cursor:pointer}
 .empty{text-align:center;color:var(--mut);padding:30px 10px}
 .fab{position:fixed;right:16px;bottom:max(16px,env(safe-area-inset-bottom));z-index:6;border-radius:30px;padding:14px 20px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;display:flex;align-items:flex-end;justify-content:center}
-.modal .box{background:var(--card);width:100%;max-width:560px;max-height:94vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px;padding-bottom:max(16px,env(safe-area-inset-bottom))}
+.modal .box{background:var(--card);width:100%;max-width:560px;max-height:94vh;max-height:94dvh;overflow:auto;overscroll-behavior:contain;position:relative;border-radius:18px 18px 0 0;padding:16px;padding-bottom:max(16px,env(safe-area-inset-bottom))}
 @media(min-width:600px){.modal{align-items:center}.modal .box{border-radius:18px}}
-.modal h3{margin:0 0 10px;font-size:18px}
+.modal h3{margin:0 0 10px;font-size:18px;padding-right:44px}
+.modal .xclose{position:sticky;top:-16px;float:right;margin:-8px -8px 0 0;z-index:2;width:40px;height:40px;border-radius:20px;border:1px solid var(--line);background:var(--card);color:var(--txt);font-size:20px;line-height:1}
 label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
 input[type=text],input[type=password],input[type=date],input[type=number],select,textarea{width:100%;font:inherit;font-size:17px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--txt)}
 .photo{width:100%;max-height:46vh;object-fit:contain;background:#000;border-radius:10px;display:block}
@@ -359,8 +360,24 @@ function showPhoto(src){
 
 /* ---------- Eintrag erfassen / bearbeiten ---------- */
 let queue=[],lastMeterUsed=null;
-function layer(html){const l=$('#layer');l.innerHTML=`<div class="modal"><div class="box">${html}</div></div>`;return l.firstChild;}
-function closeLayer(){$('#layer').innerHTML='';}
+/* Dialoge: ✕ oben (bleibt beim Scrollen sichtbar), Esc und die Zurück-Geste des Handys schließen ihn */
+function layer(html){
+  const l=$('#layer'),was=!!l.firstChild,top=was&&l.querySelector('.box')?l.querySelector('.box').scrollTop:0;
+  l.innerHTML=`<div class="modal"><div class="box"><button class="xclose" type="button" aria-label="Schließen" title="Schließen">✕</button>${html}</div></div>`;
+  l.querySelector('.xclose').onclick=closeLayer;
+  if(was)l.querySelector('.box').scrollTop=top;           // beim Neuzeichnen nicht nach oben springen
+  else if(popPending)pushAfterPop=true;                       // vorheriger Dialog schließt gerade noch (history.back läuft)
+  else{try{history.pushState({layer:1},'');}catch(e){}}
+  return l.firstChild;
+}
+let popPending=false,pushAfterPop=false;
+function closeLayer(){const l=$('#layer');if(!l.firstChild)return;l.innerHTML='';try{if(history.state&&history.state.layer){popPending=true;history.back();}}catch(e){popPending=false;}}
+window.addEventListener('popstate',()=>{
+  const l=$('#layer');
+  if(popPending){popPending=false;if(pushAfterPop){pushAfterPop=false;if(l&&l.firstChild)try{history.pushState({layer:1},'');}catch(e){}}return;}
+  if(l&&l.firstChild)l.innerHTML='';                       // Zurück-Geste: Dialog schließen statt Seite verlassen
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#layer')&&$('#layer').firstChild)closeLayer();});
 
 $('#fab').onclick=()=>$('#file').click();
 /* ---------- Foto-Import mit automatischer Erkennung ---------- */
