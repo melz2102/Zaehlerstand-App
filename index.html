@@ -797,18 +797,25 @@ function heatPrice(year){
   }
   let gasM3=null,gasCost=null,gasMonths=0;
   if(H.gasMeter&&meterById(H.gasMeter)){const GM=monthly(H.gasMeter);gasM3=0;for(const ym of ms)if(GM[ym]){gasM3+=GM[ym].v;gasMonths++;}if(typeof H.gasPrice==='number')gasCost=gasM3*H.gasPrice;}
-  const cost=wood+(gasCost||0),base=typeof H.fixPct==='number'?H.fixPct/100:0;
+  // Heizungsstrom (Shelly): fehlende Monate wie im Vorjahr, sonst Durchschnitt
+  let elKwh=null,elCost=null,elEst=0;
+  const SH=H.shelly,EM=meterById('m-heizstrom')?monthly('m-heizstrom'):null;
+  if(SH&&EM){const hv=ms.filter(ym=>EM[ym]),av=hv.length?hv.reduce((a,ym)=>a+EM[ym].v*dim(ym)/EM[ym].days,0)/hv.length:0;
+    if(hv.length){elKwh=0;for(const ym of ms){const o=EM[ym];if(o){elKwh+=o.v;if(o.days<dim(ym)*0.97){elKwh+=o.v*(dim(ym)-o.days)/o.days;elEst+=(dim(ym)-o.days)/dim(ym);}}else{const py=EM[(+year-1)+ym.slice(4)];elKwh+=py&&py.days>=dim(ym)*0.97?py.v:av;elEst++;}}
+      if(typeof SH.price==='number')elCost=elKwh*SH.price;}}
+  const cost=wood+(gasCost||0)+(elCost||0),base=typeof H.fixPct==='number'?H.fixPct/100:0;
   const byWood={};for(const f of fuel){const w=woodOf(f),o=byWood[w]||(byWood[w]={srm:0,cost:0});o.srm+=f.srm||0;o.cost+=f.cost||0;}
   const fuelKwh=Object.entries(byWood).reduce((a,[w,o])=>a+o.srm*kwhSrm(H,w),0)+(gasM3||0)*(H.gasKwh||10.3);
   const ok=measured>0; // ohne einen einzigen gemessenen Monat (z. B. Vorrat fürs nächste Jahr) kein Preis
   const price=ok&&cost>0&&heat>0?cost/heat:null;
-  return {year,H,fuel,byWood,wood,srm,gasM3,gasCost,gasMonths,cost,heat,measured,est:Math.round(est*10)/10,price,base,cPrice:price!=null?price*(1-base):null,eta:ok&&fuelKwh>0&&heat>0?heat/fuelKwh:null,fuelKwh};
+  return {year,H,fuel,byWood,wood,srm,elKwh,elCost,elEst:Math.round(elEst*10)/10,gasM3,gasCost,gasMonths,cost,heat,measured,est:Math.round(est*10)/10,price,base,cPrice:price!=null?price*(1-base):null,eta:ok&&srm>0&&fuelKwh>0&&heat>0?heat/fuelKwh:null,fuelKwh};
 }
 const isHeatItem=it=>{if(it.kind==='heatbase')return true;const m=meterById(it.kind==='wwsplit'?it.energy:((it.terms||[])[0]||{}).meterId);return !!m&&catOf(m)==='Wärme';};
 const isGasHeatItem=it=>{const g=billing&&billing.heat&&billing.heat.gasMeter;return !!g&&it.kind!=='wwsplit'&&!!(it.terms||[]).length&&it.terms.every(t=>t.meterId===g);};
 /* Unterzähler aus der Abrechnung ableiten: Posten „+ A − B − C“ (je 100 %) => B und C liegen hinter A */
 function meterParents(){
   const par={};
+  const sh=billing&&billing.heat&&billing.heat.shelly;if(sh&&sh.inMeter&&meterById('m-heizstrom'))par['m-heizstrom']=sh.inMeter;
   for(const p of (billing&&billing.parties)||[])for(const it of p.items||[]){
     if(it.kind==='wwsplit'||!it.terms)continue;
     const pos=it.terms.filter(t=>t.sign>0),neg=it.terms.filter(t=>t.sign<0);
@@ -1104,6 +1111,8 @@ function woodView(selY,ys){
     if(hp.price!=null&&hp.base)h+=row('davon nach Verbrauch',fmt(hp.cPrice*100,2)+' ct/kWh',fmt((1-hp.base)*100,0)+' % – Rest fest verteilt');
     h+=row('Brennstoffkosten',eur(hp.cost));
     for(const [w,o] of Object.entries(hp.byWood))h+=row('Holz '+WOOD[w].n,fmt(o.srm,1)+' SRM',eur(o.cost)+(o.srm>0&&o.cost>0?' · '+fmt(o.cost/o.srm,0)+' €/SRM · '+fmt(o.cost/(o.srm*kwhSrm(H,w))*100,1)+' ct/kWh Energie':''));
+    if(hp.elKwh!=null)h+=row('Heizungsstrom (Shelly)',(hp.elEst?'~':'')+fmtV(hp.elKwh)+' kWh',hp.elCost!=null?eur(hp.elCost)+(hp.elEst?' · '+fmt(hp.elEst,1)+' Monate geschätzt':''):'kein Strompreis eingetragen');
+    else if(H.shelly&&H.shelly.devices&&H.shelly.devices.length)h+=row('Heizungsstrom (Shelly)','–',localInfo&&localInfo.shelly&&localInfo.shelly.error?'⚠ '+esc(localInfo.shelly.error):'noch keine Werte – wird alle 15 Minuten gelesen');
     if(hp.gasM3!=null)h+=row('Gas (Reserve)',fmtV(hp.gasM3)+' m³',hp.gasCost!=null?eur(hp.gasCost):'kein Gaspreis eingetragen');
     h+=row('Wärme Gesamtzähler',fmtV(hp.heat)+' kWh',hp.est?'gemessen '+fmtV(hp.measured)+' kWh':'');
     if(hp.eta!=null){const e=hp.eta*100,ok=e>=50&&e<=95;h+=row('Nutzungsgrad',`<span class="${ok?'':'warn'}">${fmt(e,0)} %</span>`,ok?'Wärme ÷ Energie im Brennstoff (üblich 60–85 %)':e<50?'zu niedrig – Holz doppelt oder Vorrat im falschen Jahr?':'zu hoch – fehlt eine Lieferung?');}
@@ -1132,7 +1141,7 @@ function woodDialog(addNew){
   let B={heat:billing&&billing.heat?JSON.parse(JSON.stringify(billing.heat)):undefined,fuel:JSON.parse(JSON.stringify((billing&&billing.fuel)||[]))};
   if(!B.heat){const g=meters.find(m=>serialOf(m.name)==='16015427')||meters.find(m=>catOf(m)==='Wärme');const gm=meters.find(m=>catOf(m)==='Gas');if(g)B.heat={main:g.id,gasMeter:gm?gm.id:undefined,kwhPerSrm:1250};}
   if(addNew){const d=today();B.fuel.push({id:uid(),date:d,year:d.slice(0,4)});}
-  let adv=false;
+  let adv=false,shOpen=false;
   const dy=f=>+(f.date||today()).slice(0,4),stock=f=>+fuelYear(f)>dy(f);
   const draw=()=>{
     const H=B.heat||{},sel=(k,none)=>`<select data-hf="${k}" style="margin-top:4px">${none?`<option value="">${none}</option>`:''}${meters.map(m=>`<option value="${m.id}" ${m.id===H[k]?'selected':''}>${esc(m.name)}</option>`).join('')}</select>`;
@@ -1153,6 +1162,22 @@ function woodDialog(addNew){
     });
     h+=`<div class="row2"><button class="btn sm" id="fadd">+ Holzeinkauf</button></div>`;
     if(H.main&&H.gasMeter)h+=fld('Gaspreis € / m³ (Reserveheizung)',num('gasPrice','z. B. 1,20 – Arbeitspreis laut Gasrechnung',H.gasPrice));
+    if(H.main){
+      const SH=H.shelly||{devices:[]},dv=SH.devices||[];
+      const sopt=meters.filter(m=>catOf(m)==='Strom'&&m.id!=='m-heizstrom').map(m=>`<option value="${m.id}" ${m.id===SH.inMeter?'selected':''}>${esc(m.name)}</option>`).join('');
+      h+=`<details class="det" id="wsh" ${shOpen?'open':''} style="margin-top:14px"><summary>⚡ Heizungsstrom (Shelly)${dv.length?' – '+dv.length+' Gerät'+(dv.length>1?'e':''):''}</summary>
+        <div class="mut" style="font-size:12px;margin-top:4px">Nur Geräte für die gemeinsame Wärme eintragen (Holzvergaser, Speicherladung, Warmwasserbereitung) – nicht die Pumpe eines einzelnen Heizkreises. Der Strom wird alle 15 Minuten gelesen und zu den Wärmekosten gerechnet.</div>
+        ${fld('Strompreis € / kWh',`<input type="text" inputmode="decimal" data-sp value="${typeof SH.price==='number'?esc(String(SH.price).replace('.',',')):''}" placeholder="z. B. 0,32 – Arbeitspreis" style="margin-top:4px">`)}
+        ${fld('Strom läuft über den Zähler von',`<select data-sin style="margin-top:4px"><option value="">– nicht angeben –</option>${sopt}</select>`)}`;
+      dv.forEach((d,di)=>{
+        h+=`<div style="display:grid;grid-template-columns:1fr 1fr 70px;gap:6px 8px;align-items:end;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">`+
+          c('Name',`<input type="text" data-sdn="${di}" value="${esc(d.name||'')}" placeholder="z. B. Holzvergaser">`)+
+          c('IP-Adresse',`<input type="text" data-sdh="${di}" value="${esc(d.host||'')}" placeholder="192.168.178.…" autocapitalize="off" autocomplete="off">`)+
+          c('Kanal',`<input type="number" data-sdc="${di}" value="${d.ch||0}" min="0" max="3">`)+
+          `<span class="mut" id="sres${di}" style="grid-column:1/3;font-size:12px"></span><div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn sm" data-sdt="${di}" type="button">Testen</button><button class="btn sm danger" data-sdd="${di}" type="button">✕</button></div></div>`;
+      });
+      h+=`<div class="row2"><button class="btn sm" id="sadd" type="button">+ Shelly</button></div></details>`;
+    }
     h+=`<details class="det" id="wadv" ${adv?'open':''} style="margin-top:14px"><summary>Erweitert: Zähler und Energiegehalt</summary>`+
       fld('Gesamtwärmezähler',sel('main','– keiner (Wärmepreis selbst eintragen) –'))+
       (H.main?fld('Gaszähler der Reserveheizung',sel('gasMeter','– keine Gas-Reserve –'))+
@@ -1162,6 +1187,21 @@ function woodDialog(addNew){
     h+=`<div class="row2"><button class="btn" id="wcancel">Abbrechen</button><button class="btn pri" id="wsave">Speichern</button></div>`;
     layer(h);
     $('#wadv').ontoggle=e=>{adv=e.target.open;};
+    if($('#wsh'))$('#wsh').ontoggle=e=>{shOpen=e.target.open;};
+    const shc=()=>{B.heat.shelly=B.heat.shelly||{devices:[]};B.heat.shelly.devices=B.heat.shelly.devices||[];return B.heat.shelly;};
+    if($('[data-sp]'))$('[data-sp]').oninput=e=>{const v=parseNum(e.target.value),S=shc();if(e.target.value.trim()===''||v==null)delete S.price;else S.price=v;};
+    if($('[data-sin]'))$('[data-sin]').onchange=e=>{const S=shc();if(e.target.value)S.inMeter=e.target.value;else delete S.inMeter;};
+    document.querySelectorAll('[data-sdn]').forEach(e=>e.oninput=()=>{shc().devices[+e.dataset.sdn].name=e.value;});
+    document.querySelectorAll('[data-sdh]').forEach(e=>e.oninput=()=>{shc().devices[+e.dataset.sdh].host=e.value.trim();});
+    document.querySelectorAll('[data-sdc]').forEach(e=>e.oninput=()=>{shc().devices[+e.dataset.sdc].ch=Math.max(0,Math.min(3,parseInt(e.value,10)||0));});
+    document.querySelectorAll('[data-sdd]').forEach(e=>e.onclick=()=>{shc().devices.splice(+e.dataset.sdd,1);draw();});
+    document.querySelectorAll('[data-sdt]').forEach(e=>e.onclick=async()=>{
+      const i=+e.dataset.sdt,d=shc().devices[i],out=$('#sres'+i);out.textContent='⏳ frage ab …';
+      try{const r=await fetch('api/shelly-test?host='+encodeURIComponent(d.host||'')+'&ch='+(d.ch||0),{cache:'no-store'});const j=await r.json();
+        out.textContent=j.ok?`✅ ${j.model}: ${fmt(j.kwh,1)} kWh bisher`:'⚠ '+(j.error||'Fehler');}
+      catch(err){out.textContent='⚠ Server nicht erreichbar';}
+    });
+    if($('#sadd'))$('#sadd').onclick=()=>{const S=shc();if(!S.inMeter){const dz=meters.find(m=>serialOf(m.name)==='62285253');if(dz)S.inMeter=dz.id;}S.devices.push({id:uid(),name:'',host:'',ch:0});shOpen=true;draw();};
     document.querySelectorAll('[data-hf]').forEach(e=>e.onchange=()=>{B.heat=B.heat||{};if(e.value)B.heat[e.dataset.hf]=e.value;else delete B.heat[e.dataset.hf];if(!B.heat.main){delete B.heat;}else if(e.dataset.hf==='main'){B.heat.kwhPerSrm=B.heat.kwhPerSrm||1250;}draw();});
     document.querySelectorAll('[data-hn]').forEach(e=>e.oninput=()=>{const k=e.dataset.hn,v=parseNum(e.value);if(e.value.trim()===''||v==null)delete B.heat[k];else B.heat[k]=v;});
     const fset=(e,k,f)=>{const x=B.fuel[+e.dataset[k]];f(x,e.value);};

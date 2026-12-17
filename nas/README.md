@@ -85,3 +85,9 @@ Der Container `ocr` (python:3.12-slim, RapidOCR mit ONNX) liest Fotos in 1–5 S
 - Aus allen Zahlen wird der Wert gewählt, der zwischen vorigem und nächstem Stand liegt bzw. zum Verbrauch passt (Obergrenze nach dem höchsten Tagesverbrauch des letzten Jahres, also auch im Winter), mit den üblichen Nachkommastellen des Zählers.
 - Passt keine Zahl eindeutig, rechnet wie bisher das große Modell (Ollama). Ohne frühere Ablesung gibt es keine Schnell-Erkennung.
 - Erster Start lädt die Python-Pakete (rund 350 MB) in das Volume `zaehler_ocr`.
+
+## Heizungsstrom über Shelly
+
+Im Reiter „🪵 Holz“ → „✏️ Einkäufe bearbeiten“ → „⚡ Heizungsstrom (Shelly)“ die Shellys mit IP-Adresse eintragen (Gen 1 und Gen 2+: Plug, 1PM, PM Mini, EM, 3EM; Kanal 0 = erster Ausgang bzw. Phase A). Mit „Testen“ prüfen.
+Der Server liest sie alle 15 Minuten (`SHELLY_POLL_MIN`), legt den Zähler „Heizungsstrom (Shelly)“ an und speichert täglich den Stand. Verbrauch × Strompreis zählt zu den Wärmekosten.
+Nur Adressen im Heimnetz sind erlaubt (192.168.x.x, 10.x.x.x, 172.16–31.x.x oder lokale Namen). Ein Neustart des Shelly (Zähler wieder bei 0) wird erkannt.
