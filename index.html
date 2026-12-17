@@ -1258,7 +1258,7 @@ function woodView(selY,ys){
   h+=`<div class="panel"><h2>🪵 Holzeinkäufe</h2>`;
   if(fuel.length){
     h+=`<div class="tw"><table><thead><tr><th>Datum</th><th>Holzart</th><th>Menge</th><th>Kosten</th><th>€/SRM</th><th>verheizt</th></tr></thead><tbody>`;
-    for(const f of fuel.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')))h+=`<tr class="row" data-wedit=""><td>${f.date?fmtDate(f.date):'–'}</td><td>${WOOD[woodOf(f)].n}</td><td>${f.srm!=null?fmt(f.srm,1)+' SRM':'–'}</td><td>${f.cost!=null?eur(f.cost):'–'}</td><td>${f.srm>0&&f.cost>0?fmt(f.cost/f.srm,0)+' €':'–'}</td><td>${esc(fuelYear(f)||'–')}</td></tr>`;
+    for(const f of fuel.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')))h+=`<tr class="row" data-wedit=""><td>${f.date?fmtDate(f.date):'–'}</td><td>${WOOD[woodOf(f)].n}</td><td>${f.pal?fmt(f.pal,f.pal%1?1:0)+' Pal. × '+fmt(f.palSrm||0,1)+' = ':''}${f.srm!=null?fmt(f.srm,1)+' SRM':'–'}</td><td>${f.cost!=null?eur(f.cost):'–'}</td><td>${f.srm>0&&f.cost>0?fmt(f.cost/f.srm,0)+' €':'–'}</td><td>${esc(fuelYear(f)||'–')}</td></tr>`;
     h+='</tbody></table></div>';
     const fut=fuel.filter(f=>+fuelYear(f)>+cy),fs=fut.reduce((a,f)=>a+(f.srm||0),0);
     if(fs)h+=`<div class="mut" style="font-size:13px;margin-top:6px">Vorrat für kommende Jahre: ${fmt(fs,1)} SRM</div>`;
@@ -1269,11 +1269,15 @@ function woodView(selY,ys){
 function woodDialog(addNew,mode='fuel'){
   let B={heat:billing&&billing.heat?JSON.parse(JSON.stringify(billing.heat)):undefined,fuel:JSON.parse(JSON.stringify((billing&&billing.fuel)||[]))};
   if(!B.heat){const g=meters.find(m=>serialOf(m.name)==='16015427')||meters.find(m=>catOf(m)==='Wärme');const gm=meters.find(m=>catOf(m)==='Gas');if(g)B.heat={main:g.id,gasMeter:gm?gm.id:undefined,kwhPerSrm:1250};}
-  if(addNew){const d=today();B.fuel.push({id:uid(),date:d,year:d.slice(0,4)});}
+  const lastPal=list=>{const l=list.filter(f=>f.palSrm||f.palPrice).sort((a,b)=>(b.date||'').localeCompare(a.date||''))[0];return l?{palSrm:l.palSrm,palPrice:l.palPrice,...(l.wood?{wood:l.wood}:{})}:{};};
+  if(addNew){const d=today();B.fuel.push({id:uid(),date:d,year:d.slice(0,4),...lastPal(B.fuel)});}
   let adv=false,shOpen=false,pushOpen=false,elY=String(new Date().getFullYear());
   B.elecYear=JSON.parse(JSON.stringify((billing&&billing.elecYear)||[]));
   const extraY=[];
   const dy=f=>+(f.date||today()).slice(0,4),stock=f=>+fuelYear(f)>dy(f);
+  // Paletten → Schüttraummeter und Kosten
+  const palCalc=f=>{if(typeof f.pal==='number'&&typeof f.palSrm==='number')f.srm=Math.round(f.pal*f.palSrm*100)/100;if(typeof f.pal==='number'&&typeof f.palPrice==='number')f.cost=Math.round(f.pal*f.palPrice*100)/100;};
+  const fsum=f=>typeof f.srm==='number'||typeof f.cost==='number'?`= <b>${typeof f.srm==='number'?fmt(f.srm,1)+' SRM':'? SRM'}</b> · <b>${typeof f.cost==='number'?eur(f.cost):'? €'}</b>`:'';
   const draw=()=>{
     const H=B.heat||{},sel=(k,none)=>`<select data-hf="${k}" style="margin-top:4px">${none?`<option value="">${none}</option>`:''}${meters.map(m=>`<option value="${m.id}" ${m.id===H[k]?'selected':''}>${esc(m.name)}</option>`).join('')}</select>`;
     const num=(k,ph,v)=>`<input type="text" inputmode="decimal" data-hn="${k}" value="${typeof v==='number'?esc(String(v).replace('.',',')):''}" placeholder="${ph}" style="margin-top:4px">`;
@@ -1286,8 +1290,10 @@ function woodDialog(addNew,mode='fuel'){
       h+=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 8px;align-items:end;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">`+
         c('Datum',`<input type="date" data-fd="${fi}" value="${esc(f.date||'')}">`)+
         c('Holzart',`<select data-fw="${fi}">${Object.entries(WOOD).map(([w,o])=>`<option value="${w}" ${woodOf(f)===w?'selected':''}>${o.n}</option>`).join('')}</select>`)+
-        c('Schüttraummeter',`<input type="text" inputmode="decimal" data-fs="${fi}" value="${typeof f.srm==='number'?esc(String(f.srm).replace('.',',')):''}" placeholder="SRM">`)+
-        c('Kosten gesamt €',`<input type="text" inputmode="decimal" data-fc="${fi}" value="${typeof f.cost==='number'?esc(String(f.cost).replace('.',',')):''}" placeholder="€">`)+
+        c('Paletten',`<input type="text" inputmode="decimal" data-fp="${fi}" value="${typeof f.pal==='number'?esc(String(f.pal).replace('.',',')):''}" placeholder="Anzahl">`)+
+        c('SRM je Palette',`<input type="text" inputmode="decimal" data-fps="${fi}" value="${typeof f.palSrm==='number'?esc(String(f.palSrm).replace('.',',')):''}" placeholder="z. B. 1,8">`)+
+        c('Preis je Palette €',`<input type="text" inputmode="decimal" data-fpp="${fi}" value="${typeof f.palPrice==='number'?esc(String(f.palPrice).replace('.',',')):''}" placeholder="€">`)+
+        `<div style="font-size:13px;padding-bottom:10px" id="fsum${fi}">${fsum(f)}</div>`+
         `<label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" data-fy="${fi}" ${stock(f)?'checked':''} style="width:auto"> Vorrat fürs nächste Jahr</label>`+
         `<div style="text-align:right"><button class="btn sm danger" data-fdel="${fi}" title="Einkauf löschen">✕</button></div></div>`;
     });
@@ -1379,12 +1385,12 @@ function woodDialog(addNew,mode='fuel'){
     document.querySelectorAll('[data-hn]').forEach(e=>e.oninput=()=>{const k=e.dataset.hn,v=parseNum(e.value);if(e.value.trim()===''||v==null)delete B.heat[k];else B.heat[k]=v;});
     const fset=(e,k,f)=>{const x=B.fuel[+e.dataset[k]];f(x,e.value);};
     document.querySelectorAll('[data-fd]').forEach(e=>e.onchange=()=>fset(e,'fd',(x,v)=>{const st=stock(x);x.date=v;if(v)x.year=String(+v.slice(0,4)+(st?1:0));}));
-    document.querySelectorAll('[data-fs]').forEach(e=>e.oninput=()=>fset(e,'fs',(x,v)=>{const n=parseNum(v);if(n==null)delete x.srm;else x.srm=n;}));
-    document.querySelectorAll('[data-fc]').forEach(e=>e.oninput=()=>fset(e,'fc',(x,v)=>{const n=parseNum(v);if(n==null)delete x.cost;else x.cost=n;}));
+    const pin=(k,f)=>document.querySelectorAll(`[data-${k}]`).forEach(e=>e.oninput=()=>{const x=B.fuel[+e.getAttribute('data-'+k)],n=parseNum(e.value);if(n==null)delete x[f];else x[f]=n;palCalc(x);const o=$('#fsum'+e.getAttribute('data-'+k));if(o)o.innerHTML=fsum(x);});
+    pin('fp','pal');pin('fps','palSrm');pin('fpp','palPrice');
     document.querySelectorAll('[data-fy]').forEach(e=>e.onchange=()=>{const x=B.fuel[+e.dataset.fy];x.year=String(dy(x)+(e.checked?1:0));});
     document.querySelectorAll('[data-fw]').forEach(e=>e.onchange=()=>fset(e,'fw',(x,v)=>{if(v==='mix')delete x.wood;else x.wood=v;}));
     document.querySelectorAll('[data-fdel]').forEach(e=>e.onclick=()=>{B.fuel.splice(+e.dataset.fdel,1);draw();});
-    if($('#fadd'))$('#fadd').onclick=()=>{B.fuel=B.fuel||[];const d=today();B.fuel.push({id:uid(),date:d,year:d.slice(0,4)});draw();};
+    if($('#fadd'))$('#fadd').onclick=()=>{B.fuel=B.fuel||[];const d=today(),l=lastPal(B.fuel);B.fuel.push({id:uid(),date:d,year:d.slice(0,4),...l});draw();};
     $('#wcancel').onclick=closeLayer;
     if($('#wsave'))$('#wsave').onclick=async()=>{
       const nb=Object.assign({parties:[]},billing||{},{fuel:B.fuel,elecYear:B.elecYear.filter(e=>e.auto||elecKwh(e)>0||(e.name||'').trim())});

@@ -104,6 +104,9 @@ function cleanBilling(b) {
     id: f.id, date: /^\d{4}-\d\d-\d\d$/.test(f.date) ? f.date : undefined, year: /^\d{4}$/.test(String(f.year)) ? String(f.year) : undefined,
     srm: typeof f.srm === 'number' && f.srm >= 0 && f.srm < 1e5 ? f.srm : undefined, cost: money(f.cost), note: txt(f.note, 80),
     wood: ['buche', 'fichte'].includes(f.wood) ? f.wood : undefined, // Holzart (leer = gemischt)
+    pal: typeof f.pal === 'number' && f.pal > 0 && f.pal < 1e4 ? f.pal : undefined, // Anzahl Paletten
+    palSrm: typeof f.palSrm === 'number' && f.palSrm > 0 && f.palSrm < 1e3 ? f.palSrm : undefined, // Schüttraummeter je Palette
+    palPrice: money(f.palPrice), // Preis je Palette
   }));
   // Heizungsstrom je Jahr und Verbraucher (selbst angegeben oder aus Leistung × Laufzeit berechnet)
   if (Array.isArray(b.elecYear)) out.elecYear = b.elecYear.slice(0, 200).filter(e => e && isId(e.id) && /^\d{4}$/.test(String(e.year))).map(e => {
