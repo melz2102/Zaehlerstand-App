@@ -244,7 +244,7 @@ async function render(){
   if(!persistent)h+='<div class="panel warn">⚠️ Speicher im Browser nicht verfügbar – Daten gehen beim Schließen verloren. Bitte regelmäßig unter „Daten“ sichern.</div>';
   h+='<div class="chips">'+['alle',...ys].map(y=>`<button class="chip ${y===selYear?'on':''}" data-y="${y}">${y==='alle'?'Alle Jahre':y}</button>`).join('')+'</div>';
   h+='<div class="chips cats">'+present.map(c=>`<button class="chip ${c===selCat?'on':''}" data-c="${c}">${CATICON[c]||''} ${c}</button>`).join('')+`<button class="chip ${selCat==='Abrechnung'?'on':''}" data-c="Abrechnung">🧾 Abrechnung</button><button class="chip ${selCat==='Holz'?'on':''}" data-c="Holz">🪵 Holz</button>`+'</div>';
-  if(selCat==='Holz'){main.innerHTML=h+woodView(selYear,ys);bind();document.querySelectorAll('[data-wedit]').forEach(e=>e.onclick=()=>woodDialog(e.dataset.wedit==='neu'));return;}
+  if(selCat==='Holz'){main.innerHTML=h+woodView(selYear,ys);bind();if($('#shread'))shellyPanel();document.querySelectorAll('[data-wedit]').forEach(e=>e.onclick=()=>woodDialog(e.dataset.wedit==='neu'));return;}
   if(selCat==='Abrechnung'){main.innerHTML=h+billingView(selYear,ys);bind();if($('#bedit'))$('#bedit').onclick=()=>billingDialog();document.querySelectorAll('[data-party]').forEach(e=>e.onclick=()=>{selParty=selParty===e.dataset.party?null:e.dataset.party;render();});return;}
   if(catMeters.length>1)h+='<div class="chips">'+[`<button class="chip sm ${!selOne?'on':''}" data-m="">Alle ${esc(selCat)}</button>`,...catMeters.map(m=>`<button class="chip sm ${selOne===m.id?'on':''}" data-m="${m.id}" style="${selOne===m.id?'':'border-color:'+colorOf(m)}">${esc(shortN(m))}</button>`)].join('')+'</div>';
   /* Kennzahlen */
@@ -1123,6 +1123,19 @@ function billingTemplate(){
     ]},
   ],heat:{main:id('16015427'),gasMeter:id('2541480020')||undefined,kwhPerSrm:1250},fuel:(billing&&billing.fuel)||[]};
 }
+async function shellyPanel(){
+  const st=$('#shst'),age=t=>{const m=Math.round((Date.now()-t)/60000);return m<60?`vor ${m} Min.`:m<1440?`vor ${Math.round(m/60)} Std.`:`am ${new Date(t).toLocaleDateString('de-DE')}`;};
+  try{const r=await fetch('api/shelly-key',{cache:'no-store'});const j=await r.json();
+    st.innerHTML=j.latest?`Letzte Meldung: <b>${fmt(j.latest.kwh,1)} kWh</b> ${age(j.latest.at)}`:'Noch keine Meldung vom Shelly – Skript eingerichtet?';
+    if(j.latest&&Date.now()-j.latest.at>3*3600e3)st.innerHTML+=' <span class="warn">⚠ länger nichts gemeldet</span>';}
+  catch(e){st.textContent='Server nicht erreichbar';}
+  $('#shread').onclick=async()=>{
+    const b=$('#shread');b.disabled=true;
+    try{const r=await fetch('api/shelly-read',{method:'POST'});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
+      b.textContent=`✓ ${fmt(j.kwh,1)} kWh übernommen`;await syncRemote();setTimeout(render,1200);}
+    catch(e){b.textContent='⚠ '+e.message;}finally{b.disabled=false;}
+  };
+}
 /* Reiter Holz: Wärmepreis, Jahresübersicht, Einkäufe */
 function woodView(selY,ys){
   const H=billing&&billing.heat,fuel=(billing&&billing.fuel)||[];
@@ -1151,6 +1164,10 @@ function woodView(selY,ys){
     h+=row('Wärme Gesamtzähler',fmtV(hp.heat)+' kWh',hp.est?'gemessen '+fmtV(hp.measured)+' kWh':'');
     if(hp.eta!=null){const e=hp.eta*100,ok=e>=50&&e<=95;h+=row('Nutzungsgrad',`<span class="${ok?'':'warn'}">${fmt(e,0)} %</span>`,ok?'Wärme ÷ Energie im Brennstoff (üblich 60–85 %)':e<50?'zu niedrig – Holz doppelt oder Vorrat im falschen Jahr?':'zu hoch – fehlt eine Lieferung?');}
     h+='</tbody></table></div></div>';
+  }
+  // Shelly: Stand monatlich automatisch, sonst per Knopf
+  if(localMode&&((billing&&billing.elecYear)||[]).some(e=>e.auto)){
+    h+=`<div class="panel"><h2>⚡ Shelly Heizungsstrom</h2><div id="shst" class="mut" style="font-size:14px">⏳ …</div><div class="mut" style="font-size:12px;margin-top:4px">Der Stand wird am Monatsanfang automatisch gespeichert.</div><div class="row2"><button class="btn" id="shread">Stand jetzt übernehmen</button></div></div>`;
   }
   // Jahresübersicht
   const rows=allY.map(y=>({y,hp:heatPrice(y)})).filter(r=>r.hp&&(r.hp.fuel.length||r.hp.measured>0));
@@ -1260,11 +1277,11 @@ function woodDialog(addNew){
     if($('#wpush')){$('#wpush').ontoggle=e=>{pushOpen=e.target.open;};
       const box=$('#pushbox'),show=async(renew)=>{
         try{const r=await fetch('api/shelly-key',{method:renew?'POST':'GET',cache:'no-store'});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
-          const script=`// Zähler-App: Gesamtverbrauch der Heizung stündlich senden\nlet URL = "${j.url}";\nfunction send() {\n  let st = Shelly.getComponentStatus("switch", 0);\n  if (!st || !st.aenergy) return;\n  Shelly.call("HTTP.POST", { url: URL, content_type: "application/json", timeout: 30,\n    body: JSON.stringify({ wh: st.aenergy.total, dev: Shelly.getDeviceInfo().id }) },\n    function (res, err) { if (err !== 0 || !res || res.code !== 200) print("Senden fehlgeschlagen", err); });\n}\nTimer.set(60 * 60 * 1000, true, send);\nsend();`;
+          const script=`// Zähler-App: Gesamtverbrauch der Heizung melden (stündlich; gespeichert wird monatlich oder per Knopf in der App)\nlet URL = "${j.url}";\nfunction send() {\n  let st = Shelly.getComponentStatus("switch", 0);\n  if (!st || !st.aenergy) return;\n  Shelly.call("HTTP.POST", { url: URL, content_type: "application/json", timeout: 30,\n    body: JSON.stringify({ wh: st.aenergy.total, dev: Shelly.getDeviceInfo().id }) },\n    function (res, err) { if (err !== 0 || !res || res.code !== 200) print("Senden fehlgeschlagen", err); });\n}\nTimer.set(60 * 60 * 1000, true, send);\nsend();`;
           box.innerHTML=`<ol style="padding-left:18px;margin:6px 0"><li>Shelly-Weboberfläche öffnen (IP im Browser, im Netz des Shelly) oder Shelly-App → Gerät → <b>Scripts</b></li><li><b>Create script</b>, Name z. B. „Zaehler“, den Text unten einfügen, speichern</li><li><b>Start</b> drücken und „Run on startup“ einschalten</li></ol>
             <textarea id="pscript" readonly style="width:100%;height:170px;font:12px ui-monospace,monospace;margin-top:4px">${esc(script)}</textarea>
             <div class="row2" style="margin-top:6px"><button class="btn sm" id="pcopy" type="button">Skript kopieren</button><button class="btn sm danger" id="pnew" type="button">Neuer Schlüssel</button></div>
-            <div style="margin-top:6px">${j.last?'Zuletzt empfangen: '+new Date(j.last).toLocaleString('de-DE'):'Noch nichts empfangen.'}</div>
+            <div style="margin-top:6px">${j.latest?'Zuletzt gemeldet: '+new Date(j.latest.at).toLocaleString('de-DE'):'Noch nichts empfangen.'}</div>
             <div style="font-size:12px;margin-top:4px">Der Schlüssel im Skript erlaubt nur das Abliefern des Stromwerts. „Neuer Schlüssel“ macht das alte Skript ungültig.</div>`;
           $('#pcopy').onclick=async()=>{try{await navigator.clipboard.writeText(script);$('#pcopy').textContent='✓ kopiert';}catch(e){$('#pscript').select();}};
           $('#pnew').onclick=()=>{if(confirm('Neuen Schlüssel erzeugen? Das Skript auf dem Shelly muss danach ersetzt werden.'))show(true);};

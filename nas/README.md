@@ -95,5 +95,5 @@ Der Rest zählt zu den Wärmekosten und wird über den Wärmepreis verteilt. Ein
 ### Shelly in einem anderen Haus (Plus/Pro/Gen3)
 
 Beim Gesamtwert „automatisch vom Shelly“ ankreuzen → „Shelly einrichten“ zeigt ein fertiges Skript. Im Shelly unter „Scripts“ einfügen, starten und „Run on startup“ einschalten.
-Der Shelly schickt stündlich seinen Zählerstand per HTTPS an `PUBLIC_URL/api/shelly-push`. Der Schlüssel im Skript erlaubt nur das Abliefern dieses Werts; „Neuer Schlüssel“ macht alte Skripte ungültig. Neustarts des Shelly (Zähler bei 0) werden erkannt.
+Der Shelly meldet stündlich seinen Zählerstand per HTTPS an `PUBLIC_URL/api/shelly-push`. Gespeichert wird der Stand einmal im Monat (erste Meldung im neuen Monat) oder per „Stand jetzt übernehmen“ im Reiter Holz. Der Schlüssel im Skript erlaubt nur das Abliefern dieses Werts; „Neuer Schlüssel“ macht alte Skripte ungültig. Neustarts des Shelly (Zähler bei 0) werden erkannt.
 Für das Jahr wird der gemessene Verbrauch auf 12 Monate hochgerechnet, solange noch nicht das ganze Jahr gemessen ist.
