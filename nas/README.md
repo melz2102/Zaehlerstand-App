@@ -86,8 +86,8 @@ Der Container `ocr` (python:3.12-slim, RapidOCR mit ONNX) liest Fotos in 1–5 S
 - Passt keine Zahl eindeutig, rechnet wie bisher das große Modell (Ollama). Ohne frühere Ablesung gibt es keine Schnell-Erkennung.
 - Erster Start lädt die Python-Pakete (rund 350 MB) in das Volume `zaehler_ocr`.
 
-## Heizungsstrom über Shelly
+## Heizungsstrom
 
-Im Reiter „🪵 Holz“ → „✏️ Einkäufe bearbeiten“ → „⚡ Heizungsstrom (Shelly)“ die Shellys mit IP-Adresse eintragen (Gen 1 und Gen 2+: Plug, 1PM, PM Mini, EM, 3EM; Kanal 0 = erster Ausgang bzw. Phase A). Mit „Testen“ prüfen.
-Der Server liest sie alle 15 Minuten (`SHELLY_POLL_MIN`), legt den Zähler „Heizungsstrom (Shelly)“ an und speichert täglich den Stand. Verbrauch × Strompreis zählt zu den Wärmekosten.
-Nur Adressen im Heimnetz sind erlaubt (192.168.x.x, 10.x.x.x, 172.16–31.x.x oder lokale Namen). Ein Neustart des Shelly (Zähler wieder bei 0) wird erkannt.
+Im Reiter „🪵 Holz“ → „✏️ Einkäufe bearbeiten“ → „⚡ Heizungsstrom“: Strompreis eintragen und je Messpunkt (z. B. Shelly) einen Zähler anlegen. Die Stände (kWh aus der Shelly-App) trägst du wie alle anderen Zählerstände ein.
+Je Zähler wählbar: „gemeinsam“ (zählt zu den Wärmekosten und wird über den Wärmepreis verteilt) oder „nur Partei X“ (z. B. Heizkreispumpe Taubert – wird nur dieser Partei mit dem Strompreis berechnet).
+Fängt ein Shelly nach einem Neustart wieder bei 0 an: beim Eintrag „Zähler getauscht / neu gestartet“ ankreuzen.
