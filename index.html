@@ -950,6 +950,7 @@ function partyItemsWW(parties){
   for(const e of [...new Set(ww.map(x=>x.i.energy))]){
     const xs=ww.filter(x=>x.i.energy===e);if(xs.length!==1)continue;
     const rest=parties.filter(p=>p!==xs[0].p);if(rest.length!==1)continue;
+    if((rest[0].items||[]).some(i=>i.energy===e||(i.terms||[]).some(t=>t.meterId===e)))continue; // hat schon einen eigenen Posten dafür
     const src=xs[0].i;out.get(rest[0]).push({...src,id:'_ww_'+src.id,side:src.side==='other'?'own':'other',price:src.price,_auto:true});
   }
   return out;
@@ -959,7 +960,8 @@ function billingCalc(year){
   const hp=heatPrice(year),parties=(billing&&billing.parties)||[];
   // Anteile an der Warmwasserbereitung (für den Strom der WWB-Pumpe)
   const PI=partyItemsWW(parties);
-  const wwShare={};{let tot=0;for(const p of parties){let v=0;for(const it of PI.get(p).filter(i=>i.kind==='wwsplit')){const mo=itemMonthly(it,cache);for(const ym of months)if(mo[ym])v+=mo[ym].v;}wwShare[p.id]=v;tot+=v;}
+  const wwE=new Set(parties.flatMap(p=>(p.items||[]).filter(i=>i.kind==='wwsplit').map(i=>i.energy)));
+  const wwShare={};{let tot=0;for(const p of parties){let v=0;for(const it of PI.get(p).filter(i=>i.kind==='wwsplit'||(i.terms||[]).some(t=>wwE.has(t.meterId)&&t.sign>0&&i.terms.length===1))){const mo=itemMonthly(it,cache);for(const ym of months)if(mo[ym])v+=mo[ym].v;}wwShare[p.id]=v;tot+=v;}
     for(const id in wwShare)wwShare[id]=tot>0?wwShare[id]/tot:1/Math.max(1,parties.length);}
   // Grundanteil der Wärme: fester Schlüssel je Partei (leer bei allen = gleich verteilt)
   let keys=null;
@@ -1121,7 +1123,8 @@ function billingChecks(year,B){
 }
 /* Kostentabelle: wer zahlt was, Abschläge und Ergebnis */
 function costTable(year,B){
-  const A=advanceCalc(year,B),grpOf=x=>x.it.kind==='wwsplit'?'Warmwasser':(x.it.kind==='fixkwh'||x.it._elec)?'Heizungsstrom':x.it.kind==='heatbase'?'Wärme fest':/heiz/i.test(x.it.label||'')?'Heizung':/wasser/i.test(x.it.label||'')?'Wasser':(x.it.label||'Sonstiges');
+  const A=advanceCalc(year,B),grpOf=x=>{const l=x.it.label||'';if(x.it.kind==='wwsplit')return 'Warmwasser';if(x.it.kind==='fixkwh'||x.it._elec)return 'Heizungsstrom';if(x.it.kind==='heatbase')return 'Wärme fest';
+    if(isHeatItem(x.it))return /warm|wwb/i.test(l)?'Warmwasser':'Heizung';if(/warmwasser|wwb/i.test(l))return 'Warmwasser';if(/heiz/i.test(l))return 'Heizung';if(/wasser/i.test(l))return 'Wasser';return l||'Sonstiges';};
   const ICON={Wasser:'💧',Heizung:'🔥',Warmwasser:'🚿',Heizungsstrom:'⚡','Wärme fest':'🔥'};
   const groups=[];for(const b of B)for(const x of b.items)if(!x.self){const g=grpOf(x);if(!groups.includes(g))groups.push(g);}
   const n=A.reduce((m,a)=>Math.max(m,a.nData),0),per=n?`Jan–${MONTHN[n-1]}`:'';
