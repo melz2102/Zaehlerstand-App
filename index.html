@@ -797,7 +797,7 @@ $('#btnData').onclick=()=>{
     <button class="btn" id="xcsv">📄 Alle Ablesungen als CSV (Excel)</button>
     <button class="btn" id="xjson">💾 Komplett-Backup inkl. Fotos (JSON)</button>
     <button class="btn" id="ijson">📥 Backup einspielen (ersetzt alles)</button>
-    ${localMode&&localInfo&&localInfo.fotoscan?'<div class="mut" style="font-size:13px;margin:8px 0">'+(localInfo.fotoscan.source==='immich'?'📷 Immich ab '+esc(localInfo.fotoscan.since)+': '+localInfo.fotoscan.checked+' Fotos mit Zählernummer geprüft, ':'📂 Foto-Ordner ab '+esc(localInfo.fotoscan.since)+': '+localInfo.fotoscan.checked+' von '+localInfo.fotoscan.total+' geprüft, ')+(localInfo.fotoscan.error?'<span class="warn">'+esc(localInfo.fotoscan.error)+'</span> · ':'')+localInfo.fotoscan.hits+' Zählerfotos gefunden'+(localInfo.fotoscan.dups?', '+localInfo.fotoscan.dups+' schon erfasst':'')+(localInfo.fotoscan.running?' (läuft)':'')+'</div>':''}
+    ${localMode&&localInfo&&localInfo.fotoscan?'<div class="mut" style="font-size:13px;margin:8px 0">'+(localInfo.fotoscan.source==='immich'?'📷 Immich ab '+esc(localInfo.fotoscan.since)+': '+localInfo.fotoscan.checked+' Fotos mit Zählernummer geprüft, ':'📂 Foto-Ordner ab '+esc(localInfo.fotoscan.since)+': '+localInfo.fotoscan.checked+' von '+localInfo.fotoscan.total+' geprüft, ')+(localInfo.fotoscan.error?'<span class="warn">'+esc(localInfo.fotoscan.error)+'</span> · ':'')+localInfo.fotoscan.hits+' Zählerfotos gefunden'+(localInfo.fotoscan.dups?', '+localInfo.fotoscan.dups+' schon erfasst':'')+(localInfo.fotoscan.running?` (läuft – noch ${localInfo.fotoscan.remaining} Fotos zu prüfen)`:'')+'</div><div class="row2" style="margin-top:0"><button class="btn sm" id="scannow" type="button">🔍 Jetzt nach Zählerfotos suchen</button></div>':''}
     ${localMode&&localInfo&&localInfo.backup&&(!me||me.admin||!me.name)?'<div class="mut" style="font-size:13px;margin:8px 0" id="bkinfo">💾 Letzte Sicherung: '+(localInfo.backup.last?new Date(localInfo.backup.last).toLocaleString('de-DE'):'noch keine')+(localInfo.backup.error?' · <span class="warn">'+esc(localInfo.backup.error)+'</span>':'')+'</div><button class="btn" id="xbackup">💾 Jetzt sichern</button>':''}
     ${localMode&&localInfo&&localInfo.push&&(!me||me.admin||!me.name)?'<button class="btn" id="xpush">🔔 Test-Benachrichtigung senden</button>':''}
     ${me&&me.admin?'<button class="btn" id="xusers">👥 Benutzer verwalten</button>':''}
@@ -807,6 +807,9 @@ $('#btnData').onclick=()=>{
     <div class="mut" style="font-size:13px;margin-top:10px">${localMode?'Die Daten liegen zentral auf deinem NAS und sind auf allen Geräten gleich. Ein Backup ab und zu ist trotzdem sinnvoll.':'Alle Daten liegen nur in diesem Browser. Ein Backup ab und zu ist sinnvoll.'}</div>`);
   $('#xclose').onclick=closeLayer;
   if($('#xusers'))$('#xusers').onclick=usersDialog;
+  if($('#scannow'))$('#scannow').onclick=async()=>{const b=$('#scannow');b.disabled=true;
+    try{const j=await userApi('POST','api/fotoscan');b.textContent=j.running?`⏳ Suche läuft schon – noch ${j.remaining} Fotos`:'✓ Suche gestartet – Ergebnis in ein paar Minuten in der Prüfliste';}
+    catch(e){b.textContent='⚠ '+e.message;}};
   if($('#xpw'))$('#xpw').onclick=ownPwDialog;
   if($('#xlogout'))$('#xlogout').onclick=async()=>{try{await fetch('api/logout',{method:'POST'});}catch(e){}location.href='login';};
   $('#xai').onclick=aiDialog;
