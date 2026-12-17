@@ -88,6 +88,6 @@ Der Container `ocr` (python:3.12-slim, RapidOCR mit ONNX) liest Fotos in 1–5 S
 
 ## Heizungsstrom
 
-Im Reiter „🪵 Holz“ → „✏️ Einkäufe bearbeiten“ → „⚡ Heizungsstrom pro Jahr“: Strompreis und je Gerät den Jahresverbrauch in kWh eintragen. Ohne Messung Leistung (W) × Stunden pro Tag × Tage – die App rechnet die kWh aus.
-Je Gerät: „gemeinsam“ (zählt zu den Wärmekosten, wird über den Wärmepreis verteilt) oder „nur Partei X“ (z. B. Heizkreispumpe Taubert – nur diese Partei, mit dem Strompreis, gleichmäßig auf die Monate verteilt).
-Mit „Geräte von … übernehmen“ werden die Einträge des Vorjahres kopiert.
+Im Reiter „🪵 Holz“ → „✏️ Einkäufe bearbeiten“ → „⚡ Heizungsstrom pro Jahr“: Strompreis und den Gesamtverbrauch der Heizung im Jahr (ein Shelly) eintragen.
+Darin enthaltene Pumpen werden herausgerechnet (Leistung W × Stunden pro Tag × Tage oder kWh): WWB-Pumpe → wie die Warmwasserbereitung auf die Parteien aufgeteilt, Heizkreispumpe → nur die Partei dieses Heizkreises.
+Der Rest zählt zu den Wärmekosten und wird über den Wärmepreis verteilt. Ein neues Jahr übernimmt die Pumpen des Vorjahres.
