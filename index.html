@@ -857,7 +857,7 @@ function heatPrice(year){
   const cost=wood+(gasCost||0)+(elCost||0),base=typeof H.fixPct==='number'?H.fixPct/100:0;
   const byWood={};for(const f of fuel){const w=woodOf(f),o=byWood[w]||(byWood[w]={srm:0,cost:0});o.srm+=f.srm||0;o.cost+=f.cost||0;}
   const fuelKwh=Object.entries(byWood).reduce((a,[w,o])=>a+o.srm*kwhSrm(H,w),0)+(gasM3||0)*(H.gasKwh||10.3);
-  const ok=measured>0; // ohne einen einzigen gemessenen Monat (z. B. Vorrat fürs nächste Jahr) kein Preis
+  const ok=measured>0&&wood>0; // ohne gemessene Wärme oder ohne Holzkauf im Jahr kein Preis aus Brennstoff (sonst gelten die eingetragenen Preise)
   const price=ok&&cost>0&&heat>0?cost/heat:null;
   return {year,H,fuel,byWood,wood,srm,elKwh,elCost,elEst:Math.round(elEst*10)/10,gasM3,gasCost,gasMonths,cost,heat,measured,est:Math.round(est*10)/10,price,base,cPrice:price!=null?price*(1-base):null,eta:ok&&srm>0&&fuelKwh>0&&heat>0?heat/fuelKwh:null,fuelKwh};
 }
@@ -898,6 +898,8 @@ function itemPrice(it,year){
   for(const id of itemMeterIds(it)){const m=meterById(id);if(m&&priceOf(m))return priceOf(m);}
   const m0=meterById(itemMeterIds(it)[0]);
   if(m0){const c=catOf(m0);const pm=meters.find(m=>catOf(m)===c&&m.unit===m0.unit&&priceOf(m));if(pm)return priceOf(pm);}
+  // Wärme ohne eigenen Preis (z. B. Warmwasserbereitung): Preis eines anderen Wärme-Postens übernehmen
+  if(isHeatItem(it)){for(const p of (billing&&billing.parties)||[])for(const o of p.items||[])if(o!==it&&typeof o.price==='number'&&isHeatItem(o))return o.price;}
   return null;
 }
 /* Verbrauch eines Postens je Monat: Summe der Zähler × Vorzeichen × Anteil */
@@ -1109,14 +1111,17 @@ function billingChecks(year,B){
 function costTable(year,B){
   const A=advanceCalc(year,B),grpOf=x=>x.it.kind==='wwsplit'?'Warmwasser':(x.it.kind==='fixkwh'||x.it._elec)?'Heizungsstrom':x.it.kind==='heatbase'?'Wärme fest':/heiz/i.test(x.it.label||'')?'Heizung':/wasser/i.test(x.it.label||'')?'Wasser':(x.it.label||'Sonstiges');
   const ICON={Wasser:'💧',Heizung:'🔥',Warmwasser:'🚿',Heizungsstrom:'⚡','Wärme fest':'🔥'};
-  const groups=[];for(const b of B)for(const x of b.items)if(x.cost!=null){const g=grpOf(x);if(!groups.includes(g))groups.push(g);}
+  const groups=[];for(const b of B)for(const x of b.items)if(!x.self){const g=grpOf(x);if(!groups.includes(g))groups.push(g);}
   const n=A.reduce((m,a)=>Math.max(m,a.nData),0),per=n?`Jan–${MONTHN[n-1]}`:'';
   const payee=(()=>{const no=B.filter(b=>!(typeof b.p.advance==='number'&&b.p.advance>0));return no.length===1?no[0].p.name:'';})();
   const td=v=>`<td>${v}</td>`;
   let h=`<table class="bo"><thead><tr><th></th>${B.map(b=>`<th>${esc(b.p.name||'Partei')}</th>`).join('')}</tr></thead><tbody>`;
   // nur die verglichenen Monate (Januar … letzter Monat mit Zählerständen), damit die Zeilen zur Summe passen
   const upTo=(b,x)=>{const k=A[B.indexOf(b)].nData;return b.months.slice(0,k).reduce((a,ym)=>a+(x.mo[ym]?x.mo[ym].v*x.price:0),0);};
-  for(const g of groups)h+=`<tr><td>${ICON[g]||'•'} ${esc(g)}</td>`+B.map(b=>{const xs=b.items.filter(x=>x.cost!=null&&grpOf(x)===g);return td(xs.length?eur(xs.reduce((a,x)=>a+upTo(b,x),0)):'<span class="mut">–</span>');}).join('')+'</tr>';
+  for(const g of groups)h+=`<tr><td>${ICON[g]||'•'} ${esc(g)}</td>`+B.map(b=>{const all=b.items.filter(x=>!x.self&&grpOf(x)===g),xs=all.filter(x=>x.cost!=null);
+    if(xs.length)return td(eur(xs.reduce((a,x)=>a+upTo(b,x),0)));
+    if(!all.length)return td('<span class="mut">–</span>');
+    return td(all.some(x=>x.price==null)?'<span class="warn">Preis fehlt</span>':'<span class="mut">–</span><small>keine Werte</small>');}).join('')+'</tr>';
   if(A.some(a=>a.fix))h+=`<tr><td>📄 Fixkosten</td>`+A.map(a=>td(a.fix?eur(a.fix*a.nData/12)+`<small>${eur(a.fix)}/Jahr anteilig</small>`:'<span class="mut">–</span>')).join('')+'</tr>';
   const selfs=[...new Set(B.flatMap(b=>b.items.filter(x=>x.self&&!x.inHeat).map(x=>x.it.label||'')))];
   h+=`<tr class="sum"><td>Kosten ${per}</td>`+A.map(a=>td(`<b>${eur(a.costUpTo)}</b>`)).join('')+'</tr>';
@@ -1222,7 +1227,7 @@ function woodView(selY,ys){
   if(hp){
     const row=(l,v,sm='')=>`<tr><td>${l}</td><td>${v}${sm?`<small>${sm}</small>`:''}</td></tr>`;
     h+=`<div class="panel"><h2>🔥 Wärmepreis ${esc(year)}</h2><div class="tw"><table class="bo"><tbody>`;
-    h+=row('Wärmepreis',hp.price!=null?`<b>${fmt(hp.price*100,2)} ct/kWh</b>`:'–',hp.price!=null?(hp.est?'vorläufig, '+fmt(hp.est,1)+' Monate hochgerechnet':'ganzes Jahr gemessen'):'keine Brennstoffkosten');
+    h+=row('Wärmepreis',hp.price!=null?`<b>${fmt(hp.price*100,2)} ct/kWh</b>`:'–',hp.price!=null?(hp.est?'vorläufig, '+fmt(hp.est,1)+' Monate hochgerechnet':'ganzes Jahr gemessen'):'kein Holz für dieses Jahr eingetragen – Heizung und Warmwasser mit den Preisen der Posten');
     if(hp.price!=null&&hp.base)h+=row('davon nach Verbrauch',fmt(hp.cPrice*100,2)+' ct/kWh',fmt((1-hp.base)*100,0)+' % – Rest fest verteilt');
     h+=row('Brennstoffkosten',eur(hp.cost));
     for(const [w,o] of Object.entries(hp.byWood))h+=row('Holz '+WOOD[w].n,fmt(o.srm,1)+' SRM',eur(o.cost)+(o.srm>0&&o.cost>0?' · '+fmt(o.cost/o.srm,0)+' €/SRM · '+fmt(o.cost/(o.srm*kwhSrm(H,w))*100,1)+' ct/kWh Energie':''));
