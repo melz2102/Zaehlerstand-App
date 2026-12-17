@@ -94,7 +94,11 @@ function cleanBilling(b) {
       const devices = (Array.isArray(sh.devices) ? sh.devices : []).slice(0, 12).filter(x => x && isId(x.id) && shellyHostOk(x.host)).map(x => ({
         id: x.id, name: txt(x.name, 40), host: String(x.host).trim(), ch: Math.max(0, Math.min(3, parseInt(x.ch, 10) || 0)) }));
       out.heat.shelly = { devices, price: num(sh.price, 0, 5), inMeter: isId(sh.inMeter) ? sh.inMeter : undefined };
-    } // fester Anteil der Wärmekosten (leer = alles nach Verbrauch)
+    }
+    // Heizungsstrom: selbst abgelesene Zähler; je Zähler gemeinsam (im Wärmepreis) oder direkt einer Partei
+    const el = h.elec;
+    if (el && typeof el === 'object') out.heat.elec = { price: num(el.price, 0, 5), inMeter: isId(el.inMeter) ? el.inMeter : undefined,
+      meters: (Array.isArray(el.meters) ? el.meters : []).slice(0, 12).filter(x => x && isId(x.meterId)).map(x => ({ meterId: x.meterId, to: isId(x.to) ? x.to : 'all' })) }; // fester Anteil der Wärmekosten (leer = alles nach Verbrauch)
   }
   if (Array.isArray(b.fuel)) out.fuel = b.fuel.slice(0, 300).filter(f => f && isId(f.id)).map(f => ({
     id: f.id, date: /^\d{4}-\d\d-\d\d$/.test(f.date) ? f.date : undefined, year: /^\d{4}$/.test(String(f.year)) ? String(f.year) : undefined,
