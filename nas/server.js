@@ -1213,11 +1213,12 @@ const server = http.createServer(async (req, res) => {
   if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   try {
     if (url.pathname === '/api/shelly-push' && req.method === 'POST') {
-      if (!pushKeyOk(url.searchParams.get('k') || req.headers['x-key'])) return send(res, 403, { error: 'Schlüssel ungültig' });
+      if (!pushKeyOk(url.searchParams.get('k') || req.headers['x-key'])) { console.warn(`[${new Date().toLocaleString('de-DE')}] Shelly-Meldung abgelehnt: Schlüssel ungültig (Skript neu kopieren)`); return send(res, 403, { error: 'Schlüssel ungültig' }); }
       const p = JSON.parse((await readBody(req, 2048)) || '{}');
       const wh = Number(p.wh);
       if (!isFinite(wh) || wh < 0 || wh > 1e10) return send(res, 400, { error: 'wh fehlt' });
       await shellyPush(wh, p.dev);
+      console.log(`[${new Date().toLocaleString('de-DE')}] Shelly-Meldung empfangen: Gerät ${String(p.dev || '?').slice(0, 40)}, Zähler ${(wh / 1000).toFixed(1)} kWh`);
       return send(res, 200, { ok: true });
     }
     if (AUTH_ON) {
