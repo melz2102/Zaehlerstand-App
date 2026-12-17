@@ -1016,7 +1016,11 @@ async function shellyPush(wh, dev) {
   if (typeof last === 'number') appState.shellyAccWh += wh >= last ? wh - last : wh; // kleiner als zuvor = Shelly neu gestartet
   appState.pushDev[key] = wh;
   shellyInfo.error = null;
-  await saveShellyTotal(Math.round(appState.shellyAccWh) / 1000);
+  const kwh = Math.round(appState.shellyAccWh) / 1000, ym = ymdLocal().slice(0, 7);
+  appState.shellyLatest = { kwh, at: Date.now() };
+  // Zählerstand nur einmal im Monat speichern (erste Meldung im neuen Monat), sonst nur merken – „Jetzt übernehmen“ in der App speichert sofort
+  if (appState.shellyMonth !== ym) { appState.shellyMonth = ym; await saveShellyTotal(kwh); }
+  else await saveState();
 }
 const pushKeyOk = k => {
   const a = Buffer.from(String(appState.pushKey || '')), b = Buffer.from(String(k || ''));
@@ -1357,10 +1361,16 @@ const server = http.createServer(async (req, res) => {
       const r = await applySync(JSON.parse(await readBody(req)));
       return send(res, 200, { ok: true, ...r });
     }
+    if (url.pathname === '/api/shelly-read' && req.method === 'POST') {
+      const l = appState.shellyLatest;
+      if (!l) return send(res, 404, { error: 'Noch kein Wert vom Shelly empfangen' });
+      await saveShellyTotal(l.kwh);
+      return send(res, 200, { ok: true, kwh: l.kwh, at: l.at });
+    }
     if (url.pathname === '/api/shelly-key') {
       if (req.method === 'POST' || !appState.pushKey) { appState.pushKey = crypto.randomBytes(18).toString('base64url'); await saveState(); }
       const base = PUBLIC_URL || ((isHttps(req) ? 'https://' : 'http://') + ((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host));
-      return send(res, 200, { url: base.replace(/\/+$/, '') + '/api/shelly-push?k=' + appState.pushKey, last: shellyInfo.last, kwh: shellyInfo.kwh });
+      return send(res, 200, { url: base.replace(/\/+$/, '') + '/api/shelly-push?k=' + appState.pushKey, last: shellyInfo.last, kwh: shellyInfo.kwh, latest: appState.shellyLatest || null });
     }
     if (url.pathname === '/api/shelly-test' && req.method === 'GET') {
       try { const r = await shellyTotalWh(url.searchParams.get('host'), parseInt(url.searchParams.get('ch') || '0', 10) || 0); return send(res, 200, { ok: true, kwh: Math.round(r.wh) / 1000, model: r.model }); }
