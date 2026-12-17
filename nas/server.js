@@ -1377,6 +1377,12 @@ const server = http.createServer(async (req, res) => {
       const r = await applySync(JSON.parse(await readBody(req)));
       return send(res, 200, { ok: true, ...r });
     }
+    if (url.pathname === '/api/fotoscan' && req.method === 'POST') {
+      if (!scan.enabled) return send(res, 400, { error: 'Foto-Suche ist nicht eingerichtet' });
+      if (scan.running) return send(res, 200, { ok: true, running: true, checked: scan.checked, remaining: scan.remaining });
+      (scan.source === 'immich' ? scanImmich() : scanPhotos()).catch(e => console.warn('Foto-Suche:', e.message));
+      return send(res, 200, { ok: true, started: true });
+    }
     if (url.pathname === '/api/shelly-read' && req.method === 'POST') {
       const l = appState.shellyLatest;
       if (!l) return send(res, 404, { error: 'Noch kein Wert vom Shelly empfangen' });
