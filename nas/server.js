@@ -88,7 +88,13 @@ function cleanBilling(b) {
   if (h && typeof h === 'object' && isId(h.main)) {
     const num = (v, lo, hi) => (typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : undefined);
     out.heat = { main: h.main, gasMeter: isId(h.gasMeter) ? h.gasMeter : undefined, gasPrice: num(h.gasPrice, 0, 100), gasKwh: num(h.gasKwh, 1, 20),
-      kwhPerSrm: num(h.kwhPerSrm, 100, 5000), kwhBuche: num(h.kwhBuche, 100, 5000), kwhFichte: num(h.kwhFichte, 100, 5000), fixPct: num(h.fixPct, 0, 100) }; // fester Anteil der Wärmekosten (leer = alles nach Verbrauch)
+      kwhPerSrm: num(h.kwhPerSrm, 100, 5000), kwhBuche: num(h.kwhBuche, 100, 5000), kwhFichte: num(h.kwhFichte, 100, 5000), fixPct: num(h.fixPct, 0, 100) };
+    const sh = h.shelly;
+    if (sh && typeof sh === 'object') {
+      const devices = (Array.isArray(sh.devices) ? sh.devices : []).slice(0, 12).filter(x => x && isId(x.id) && shellyHostOk(x.host)).map(x => ({
+        id: x.id, name: txt(x.name, 40), host: String(x.host).trim(), ch: Math.max(0, Math.min(3, parseInt(x.ch, 10) || 0)) }));
+      out.heat.shelly = { devices, price: num(sh.price, 0, 5), inMeter: isId(sh.inMeter) ? sh.inMeter : undefined };
+    } // fester Anteil der Wärmekosten (leer = alles nach Verbrauch)
   }
   if (Array.isArray(b.fuel)) out.fuel = b.fuel.slice(0, 300).filter(f => f && isId(f.id)).map(f => ({
     id: f.id, date: /^\d{4}-\d\d-\d\d$/.test(f.date) ? f.date : undefined, year: /^\d{4}$/.test(String(f.year)) ? String(f.year) : undefined,
@@ -928,6 +934,69 @@ let appState = {};
 try { appState = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {}; } catch (e) {}
 const saveState = () => fsp.writeFile(STATE_FILE, JSON.stringify(appState)).catch(() => {});
 const ymdLocal = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+/* ------------------------------------------------------------------ Heizungsstrom über Shelly */
+// Nur Geräte im Heimnetz (private Adressen oder lokale Namen) – der Server soll keine beliebigen Adressen abrufen
+function shellyHostOk(h) {
+  h = String(h || '').trim();
+  return /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)\d{1,3}\.\d{1,3}(:\d{1,5})?$/.test(h) || /^[a-z0-9-]{1,63}(\.fritz\.box|\.local)?(:\d{1,5})?$/i.test(h);
+}
+const SHELLY_METER = 'm-heizstrom';
+const SHELLY_POLL_MIN = Math.max(1, parseInt(process.env.SHELLY_POLL_MIN || '15', 10) || 15);
+const shellyInfo = { last: appState.shellyLast || null, error: null, kwh: null };
+// Gesamtzähler eines Shelly in Wh (Gen 1 und Gen 2+: Plug, 1PM, PM Mini, EM, 3EM)
+async function shellyTotalWh(host, ch = 0) {
+  if (!shellyHostOk(host)) throw new Error('Adresse nicht erlaubt (nur Heimnetz)');
+  const base = 'http://' + host;
+  const info = await fetchJson(base + '/shelly', {}, 5000);
+  const model = info.model || info.app || info.type || 'Shelly';
+  if (info.gen >= 2) {
+    const st = await fetchJson(base + '/rpc/Shelly.GetStatus', {}, 5000);
+    for (const k of [`switch:${ch}`, `pm1:${ch}`, `cover:${ch}`]) if (st[k] && st[k].aenergy && typeof st[k].aenergy.total === 'number') return { wh: st[k].aenergy.total, model };
+    if (st[`em1data:${ch}`] && typeof st[`em1data:${ch}`].total_act_energy === 'number') return { wh: st[`em1data:${ch}`].total_act_energy, model };
+    const e = st['emdata:0'];
+    if (e) { const ph = ['a', 'b', 'c'][ch]; const v = ph && typeof e[ph + '_total_act_energy'] === 'number' ? e[ph + '_total_act_energy'] : e.total_act; if (typeof v === 'number') return { wh: v, model }; }
+  } else {
+    const st = await fetchJson(base + '/status', {}, 5000);
+    if (st.meters && st.meters[ch] && typeof st.meters[ch].total === 'number') return { wh: st.meters[ch].total / 60, model }; // Gen 1: Wattminuten
+    if (st.emeters && st.emeters[ch] && typeof st.emeters[ch].total === 'number') return { wh: st.emeters[ch].total, model };
+  }
+  throw new Error('Kein Energiezähler auf Kanal ' + ch + ' gefunden');
+}
+// Alle Shellys lesen, Zählerstände aufsummieren (Neustart des Shelly = Zähler fängt bei 0 an, wird erkannt) und als Tagesstand speichern
+async function shellyTick() {
+  let cfg;
+  try { const d0 = await loadData(); cfg = d0.billing && d0.billing.heat && d0.billing.heat.shelly; } catch (e) { return; }
+  if (!cfg || !cfg.devices || !cfg.devices.length) return;
+  // Eigener, fortlaufender Zähler: nur Zuwächse der Geräte werden addiert. Neues Gerät zählt ab jetzt, Entfernen eines Geräts senkt nichts.
+  appState.shellyDev = appState.shellyDev || {};
+  if (typeof appState.shellyAccWh !== 'number') appState.shellyAccWh = 0;
+  const errs = [];
+  for (const dev of cfg.devices) {
+    const key = dev.id + '#' + dev.host + '#' + dev.ch;
+    try {
+      const { wh } = await shellyTotalWh(dev.host, dev.ch);
+      const last = appState.shellyDev[key];
+      if (typeof last === 'number') appState.shellyAccWh += wh >= last ? wh - last : wh; // kleiner als zuvor = Shelly neu gestartet
+      appState.shellyDev[key] = wh;
+    } catch (e) { errs.push(`${dev.name || dev.host}: ${e.message}`); }
+  }
+  const totalKwh = Math.round(appState.shellyAccWh) / 1000;
+  shellyInfo.error = errs.length ? errs.join(' · ') : null;
+  if (errs.length) console.warn('Shelly:', shellyInfo.error);
+  if (errs.length === cfg.devices.length) { await saveState(); return; }
+  await withLock(async () => {
+    const d = await loadData();
+    if (!d.meters.some(m => m.id === SHELLY_METER)) d.meters.push({ id: SHELLY_METER, name: 'Heizungsstrom (Shelly)', unit: 'kWh' });
+    const date = ymdLocal(), id = 'sh-' + date;
+    const r = { id, meterId: SHELLY_METER, date, value: totalKwh, note: 'automatisch (Shelly)' };
+    const i = d.readings.findIndex(x => x.id === id);
+    if (i >= 0) d.readings[i] = r; else d.readings.push(r);
+    await saveData(d);
+  });
+  shellyInfo.kwh = totalKwh; shellyInfo.last = appState.shellyLast = Date.now();
+  await saveState();
+}
+
 const backupInfo = { enabled: !!BACKUP_DIR, last: appState.lastBackup || null, count: 0, error: null };
 
 async function doBackup() {
@@ -1240,7 +1309,7 @@ const server = http.createServer(async (req, res) => {
       const o = await ollamaStatus();
       let tess = false;
       await new Promise(r => execFile('tesseract', ['--version'], err => { tess = !err; r(); }));
-      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, fastOcr: !!OCR_URL, auth: AUTH_ON, backup: backupInfo.enabled ? { last: backupInfo.last, count: backupInfo.count, error: backupInfo.error } : null, push: !!NTFY_URL, fotoscan: scan.enabled ? { source: scan.source, error: scan.error, since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, dups: scan.dups, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
+      return send(res, 200, { ok: true, engine: ENGINE, ollama: o, tesseract: tess, queue: true, fastOcr: !!OCR_URL, auth: AUTH_ON, backup: backupInfo.enabled ? { last: backupInfo.last, count: backupInfo.count, error: backupInfo.error } : null, push: !!NTFY_URL, shelly: shellyInfo, fotoscan: scan.enabled ? { source: scan.source, error: scan.error, since: PHOTO_SINCE, total: scan.total, remaining: scan.remaining, checked: scan.checked, hits: scan.hits, dups: scan.dups, errors: scan.errors, running: scan.running, lastRun: scan.lastRun } : null });
     }
     if (req.method === 'POST' && url.pathname === '/api/erkennen') {
       const p = JSON.parse(await readBody(req));
@@ -1253,6 +1322,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/sync') {
       const r = await applySync(JSON.parse(await readBody(req)));
       return send(res, 200, { ok: true, ...r });
+    }
+    if (url.pathname === '/api/shelly-test' && req.method === 'GET') {
+      try { const r = await shellyTotalWh(url.searchParams.get('host'), parseInt(url.searchParams.get('ch') || '0', 10) || 0); return send(res, 200, { ok: true, kwh: Math.round(r.wh) / 1000, model: r.model }); }
+      catch (e) { return send(res, 200, { ok: false, error: e.name === 'AbortError' ? 'keine Antwort (Adresse prüfen)' : e.message }); }
     }
     if (url.pathname === '/api/jobs' && req.method === 'POST') {
       const p = JSON.parse(await readBody(req));
@@ -1317,6 +1390,7 @@ server.listen(PORT, HOST, async () => {
     try { backupInfo.count = fs.readdirSync(BACKUP_DIR).filter(x => /^zaehler-\d{4}-\d\d-\d\d$/.test(x)).length; } catch (e) { backupInfo.error = 'Sicherungsordner nicht lesbar: ' + e.message; }
     setTimeout(backupTick, 60000); setInterval(backupTick, 30 * 60e3);
   }
+  setTimeout(shellyTick, 30000); setInterval(shellyTick, SHELLY_POLL_MIN * 60e3);
   if (NTFY_URL) { console.log(`Erinnerung: an den Tagen ${REMIND_DAYS.join(', ')} des Monats, falls noch nichts erfasst ist`); setTimeout(remindTick, 90000); setInterval(remindTick, 30 * 60e3); }
   if (IMMICH_ON) {
     console.log(`Zählerfotos über Immich (${IMMICH_URL}) ab ${PHOTO_SINCE}, Suche alle ${PHOTO_SCAN_MIN} Min.${IMMICH_ALBUM ? ', Album "' + IMMICH_ALBUM + '"' : ''}${IMMICH_ARCHIVE ? ', archivieren' : ''}` + (PHOTO_DIR ? ' – der Foto-Ordner wird dann nicht zusätzlich durchsucht' : ''));
