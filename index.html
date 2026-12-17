@@ -784,7 +784,7 @@ function heatPrice(year){
   }
   let gasM3=null,gasCost=null,gasMonths=0;
   if(H.gasMeter&&meterById(H.gasMeter)){const GM=monthly(H.gasMeter);gasM3=0;for(const ym of ms)if(GM[ym]){gasM3+=GM[ym].v;gasMonths++;}if(typeof H.gasPrice==='number')gasCost=gasM3*H.gasPrice;}
-  const cost=wood+(gasCost||0),base=typeof H.base==='number'?H.base/100:0;
+  const cost=wood+(gasCost||0),base=typeof H.fixPct==='number'?H.fixPct/100:0;
   const byWood={};for(const f of fuel){const w=woodOf(f),o=byWood[w]||(byWood[w]={srm:0,cost:0});o.srm+=f.srm||0;o.cost+=f.cost||0;}
   const fuelKwh=Object.entries(byWood).reduce((a,[w,o])=>a+o.srm*kwhSrm(H,w),0)+(gasM3||0)*(H.gasKwh||10.3);
   const ok=measured>0; // ohne einen einzigen gemessenen Monat (z. B. Vorrat fürs nächste Jahr) kein Preis
@@ -1072,7 +1072,7 @@ function billingTemplate(){
       ww('own'),
       Object.assign(it('Strom',[T('62285253')]),{noCost:true}),
     ]},
-  ],heat:{main:id('16015427'),gasMeter:id('2541480020')||undefined,kwhPerSrm:1250,base:50},fuel:(billing&&billing.fuel)||[]};
+  ],heat:{main:id('16015427'),gasMeter:id('2541480020')||undefined,kwhPerSrm:1250},fuel:(billing&&billing.fuel)||[]};
 }
 /* Reiter Holz: Wärmepreis, Jahresübersicht, Einkäufe */
 function woodView(selY,ys){
@@ -1117,7 +1117,7 @@ function woodView(selY,ys){
 }
 function woodDialog(addNew){
   let B={heat:billing&&billing.heat?JSON.parse(JSON.stringify(billing.heat)):undefined,fuel:JSON.parse(JSON.stringify((billing&&billing.fuel)||[]))};
-  if(!B.heat){const g=meters.find(m=>serialOf(m.name)==='16015427')||meters.find(m=>catOf(m)==='Wärme');const gm=meters.find(m=>catOf(m)==='Gas');if(g)B.heat={main:g.id,gasMeter:gm?gm.id:undefined,base:50,kwhPerSrm:1250};}
+  if(!B.heat){const g=meters.find(m=>serialOf(m.name)==='16015427')||meters.find(m=>catOf(m)==='Wärme');const gm=meters.find(m=>catOf(m)==='Gas');if(g)B.heat={main:g.id,gasMeter:gm?gm.id:undefined,kwhPerSrm:1250};}
   if(addNew){const d=today();B.fuel.push({id:uid(),date:d,year:d.slice(0,4)});}
   let adv=false;
   const dy=f=>+(f.date||today()).slice(0,4),stock=f=>+fuelYear(f)>dy(f);
@@ -1144,12 +1144,12 @@ function woodDialog(addNew){
       fld('Gesamtwärmezähler',sel('main','– keiner (Wärmepreis selbst eintragen) –'))+
       (H.main?fld('Gaszähler der Reserveheizung',sel('gasMeter','– keine Gas-Reserve –'))+
         `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">${fld('kWh/SRM Buche',num('kwhBuche','1450',H.kwhBuche))}${fld('kWh/SRM Fichte',num('kwhFichte','1050',H.kwhFichte))}${fld('kWh/SRM gemischt',num('kwhPerSrm','1250',H.kwhPerSrm))}</div>`+
-        fld('Fester Anteil der Wärmekosten in %',num('base','50',H.base)):'')+
+        fld('Fester Anteil der Wärmekosten in % (leer = alles nach Verbrauch)',num('fixPct','0',H.fixPct)):'')+
       '</details>';
     h+=`<div class="row2"><button class="btn" id="wcancel">Abbrechen</button><button class="btn pri" id="wsave">Speichern</button></div>`;
     layer(h);
     $('#wadv').ontoggle=e=>{adv=e.target.open;};
-    document.querySelectorAll('[data-hf]').forEach(e=>e.onchange=()=>{B.heat=B.heat||{};if(e.value)B.heat[e.dataset.hf]=e.value;else delete B.heat[e.dataset.hf];if(!B.heat.main){delete B.heat;}else if(e.dataset.hf==='main'&&B.heat.base==null){B.heat.base=50;B.heat.kwhPerSrm=B.heat.kwhPerSrm||1250;}draw();});
+    document.querySelectorAll('[data-hf]').forEach(e=>e.onchange=()=>{B.heat=B.heat||{};if(e.value)B.heat[e.dataset.hf]=e.value;else delete B.heat[e.dataset.hf];if(!B.heat.main){delete B.heat;}else if(e.dataset.hf==='main'){B.heat.kwhPerSrm=B.heat.kwhPerSrm||1250;}draw();});
     document.querySelectorAll('[data-hn]').forEach(e=>e.oninput=()=>{const k=e.dataset.hn,v=parseNum(e.value);if(e.value.trim()===''||v==null)delete B.heat[k];else B.heat[k]=v;});
     const fset=(e,k,f)=>{const x=B.fuel[+e.dataset[k]];f(x,e.value);};
     document.querySelectorAll('[data-fd]').forEach(e=>e.onchange=()=>fset(e,'fd',(x,v)=>{const st=stock(x);x.date=v;if(v)x.year=String(+v.slice(0,4)+(st?1:0));}));
@@ -1190,7 +1190,6 @@ function billingDialog(expertStart){
     h+=`<div class="panel" style="margin-top:12px"><b>Für beide</b>`;
     if(wi.length)h+=fld('💧 Wasserpreis € / m³',inp('data-wprice',wp,'z. B. 6,78'),'Trinkwasser + Abwasser zusammen');
     h+=`<div style="font-size:14px;margin-top:10px">🔥 Heizung und Warmwasser: Preis aus dem Reiter <b>🪵 Holz</b></div>`;
-    if(B.heat&&B.heat.main)h+=fld('Fester Anteil der Wärmekosten in %',inp('data-hbase',B.heat.base,'50'),'Wird gleichmäßig verteilt, der Rest nach Verbrauch');
     if(ww.length)h+=fld('🚿 Zähler in der Kaltwasser-Zuleitung zur Warmwasserbereitung',`<select data-wtotal style="margin-top:4px"><option value="">– noch nicht eingebaut (wird geschätzt) –</option>${opts(tot)}</select>`,'Sobald der Zähler eingebaut und in der App angelegt ist, hier auswählen');
     h+=`<div style="font-size:14px;margin-top:10px">⚡ Strom zahlt jede Partei selbst</div></div>`;
     h+=`<div class="row2"><button class="btn sm" id="bexpert">Erweitert: Posten und Zähler einzeln bearbeiten</button></div>`;
@@ -1200,7 +1199,6 @@ function billingDialog(expertStart){
     document.querySelectorAll('[data-padv]').forEach(e=>e.oninput=()=>num(e,'advance',+e.dataset.padv));
     document.querySelectorAll('[data-pfix]').forEach(e=>e.oninput=()=>num(e,'fixed',+e.dataset.pfix));
     if($('[data-wprice]'))$('[data-wprice]').oninput=e=>{const v=parseNum(e.target.value);for(const it of waterItems()){if(e.target.value.trim()===''||v==null)delete it.price;else it.price=v;}};
-    if($('[data-hbase]'))$('[data-hbase]').oninput=e=>{const v=parseNum(e.target.value);if(e.target.value.trim()===''||v==null)delete B.heat.base;else B.heat.base=Math.max(0,Math.min(100,v));};
     if($('[data-wtotal]'))$('[data-wtotal]').onchange=e=>{for(const it of wwItems()){if(e.target.value)it.total=e.target.value;else delete it.total;}};
     $('#bexpert').onclick=()=>{expert=true;draw();};
     $('#bcancel').onclick=closeLayer;
@@ -1213,7 +1211,7 @@ function billingDialog(expertStart){
     h+=`<div class="row2"><button class="btn sm" id="btpl">Vorlage Taubert / Schneider neu laden</button></div>`;
     B.parties.forEach((p,pi)=>{
       h+=`<div class="panel" style="margin-top:12px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-pn="${pi}" value="${esc(p.name)}" placeholder="Name der Partei" style="flex:3"><button class="btn sm danger" data-pdel="${pi}" style="flex:0">✕</button></div>
-        <div class="row2" style="margin-top:6px"><input type="text" inputmode="decimal" data-padv="${pi}" value="${p.advance!=null?esc(String(p.advance).replace('.',',')):''}" placeholder="Abschlag € / Monat" style="flex:1;min-width:120px"><input type="text" inputmode="decimal" data-pfix="${pi}" value="${p.fixed!=null?esc(String(p.fixed).replace('.',',')):''}" placeholder="Fixkosten € / Jahr" style="flex:1;min-width:120px"></div>${B.heat&&B.heat.main?`<div class="row2" style="margin-top:6px;align-items:center"><span class="mut" style="flex:0 0 150px;font-size:13px">Anteil am Wärme-Grundanteil</span><input type="text" inputmode="decimal" data-pbs="${pi}" value="${typeof p.baseShare==='number'?esc(String(p.baseShare).replace('.',',')):''}" placeholder="% – leer bei allen = gleich" style="flex:2"></div>`:''}`;
+        <div class="row2" style="margin-top:6px"><input type="text" inputmode="decimal" data-padv="${pi}" value="${p.advance!=null?esc(String(p.advance).replace('.',',')):''}" placeholder="Abschlag € / Monat" style="flex:1;min-width:120px"><input type="text" inputmode="decimal" data-pfix="${pi}" value="${p.fixed!=null?esc(String(p.fixed).replace('.',',')):''}" placeholder="Fixkosten € / Jahr" style="flex:1;min-width:120px"></div>${B.heat&&B.heat.fixPct>0?`<div class="row2" style="margin-top:6px;align-items:center"><span class="mut" style="flex:0 0 150px;font-size:13px">Anteil am Wärme-Grundanteil</span><input type="text" inputmode="decimal" data-pbs="${pi}" value="${typeof p.baseShare==='number'?esc(String(p.baseShare).replace('.',',')):''}" placeholder="% – leer bei allen = gleich" style="flex:2"></div>`:''}`;
       p.items.forEach((it,ii)=>{
         h+=`<div style="border-top:1px solid var(--line);margin-top:10px;padding-top:8px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-il="${pi}.${ii}" value="${esc(it.label)}" placeholder="Posten, z. B. Wasser" style="flex:3"><input type="text" data-ip="${pi}.${ii}" value="${it.price!=null?esc(String(it.price).replace('.',',')):''}" placeholder="Preis (optional)" style="flex:2;min-width:90px"><button class="btn sm danger" data-idel="${pi}.${ii}" style="flex:0">✕</button></div>`;
         h+=`<label style="display:flex;align-items:center;gap:8px;margin:6px 0 0;font-size:14px"><input type="checkbox" data-inc="${pi}.${ii}" ${it.noCost?'checked':''} style="width:auto"> zahlt selbst (nur Verbrauch zeigen, nicht abrechnen)</label>`;
