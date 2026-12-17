@@ -745,6 +745,31 @@ function download(name,text,type){
 
 /* ---------- Abrechnung nach Parteien ---------- */
 function serialOf(name){const m=String(name).match(/(\d[\d ]{4,}\d)\s*\)?\s*$/);return m?m[1].replace(/\s/g,''):'';}
+/* Wärmeerzeugung (Holzvergaser + Gas-Reserve): Wärmepreis eines Jahres = Brennstoffkosten ÷ Wärme am Gesamtzähler.
+   Fehlende Monate der Wärme werden wie im Vorjahr (sonst Durchschnitt) ergänzt, damit Kosten eines ganzen Jahres nicht auf wenige Monate fallen. */
+const fuelYear=f=>f.year||(f.date||'').slice(0,4);
+function heatPrice(year){
+  const H=billing&&billing.heat;if(!H||!H.main||!meterById(H.main))return null;
+  year=String(year);
+  const fuel=(billing.fuel||[]).filter(f=>fuelYear(f)===year);
+  const wood=fuel.reduce((a,f)=>a+(f.cost||0),0),srm=fuel.reduce((a,f)=>a+(f.srm||0),0);
+  const G=monthly(H.main),ms=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`);
+  const have=ms.filter(ym=>G[ym]),avg=have.length?have.reduce((a,ym)=>a+G[ym].v*dim(ym)/G[ym].days,0)/have.length:0;
+  let heat=0,est=0,measured=0;
+  for(const ym of ms){
+    const o=G[ym];
+    if(o){measured+=o.v;heat+=o.v;if(o.days<dim(ym)*0.97){heat+=o.v*(dim(ym)-o.days)/o.days;est+=(dim(ym)-o.days)/dim(ym);}}
+    else{const py=G[(+year-1)+ym.slice(4)];heat+=py&&py.days>=dim(ym)*0.97?py.v:avg;est++;}
+  }
+  let gasM3=null,gasCost=null,gasMonths=0;
+  if(H.gasMeter&&meterById(H.gasMeter)){const GM=monthly(H.gasMeter);gasM3=0;for(const ym of ms)if(GM[ym]){gasM3+=GM[ym].v;gasMonths++;}if(typeof H.gasPrice==='number')gasCost=gasM3*H.gasPrice;}
+  const cost=wood+(gasCost||0),base=typeof H.base==='number'?H.base/100:0;
+  const fuelKwh=srm*(H.kwhPerSrm||1250)+(gasM3||0)*(H.gasKwh||10.3);
+  const price=cost>0&&heat>0?cost/heat:null;
+  return {year,H,fuel,wood,srm,gasM3,gasCost,gasMonths,cost,heat,measured,est:Math.round(est*10)/10,price,base,cPrice:price!=null?price*(1-base):null,eta:fuelKwh>0&&heat>0?heat/fuelKwh:null,fuelKwh};
+}
+const isHeatItem=it=>{if(it.kind==='heatbase')return true;const m=meterById(it.kind==='wwsplit'?it.energy:((it.terms||[])[0]||{}).meterId);return !!m&&catOf(m)==='Wärme';};
+const isGasHeatItem=it=>{const g=billing&&billing.heat&&billing.heat.gasMeter;return !!g&&it.kind!=='wwsplit'&&!!(it.terms||[]).length&&it.terms.every(t=>t.meterId===g);};
 /* Unterzähler aus der Abrechnung ableiten: Posten „+ A − B − C“ (je 100 %) => B und C liegen hinter A */
 function meterParents(){
   const par={};
@@ -755,9 +780,10 @@ function meterParents(){
   }
   return par;
 }
-const itemMeterIds=it=>it.kind==='wwsplit'?[it.energy]:it.terms.map(t=>t.meterId);
+const itemMeterIds=it=>it.kind==='wwsplit'?[it.energy]:it.kind==='heatbase'?[it.main]:it.terms.map(t=>t.meterId);
 function itemUnit(it){const m=meterById(itemMeterIds(it)[0]);return m?m.unit:'';}
-function itemPrice(it){
+function itemPrice(it,year){
+  if(year&&isHeatItem(it)){const hp=heatPrice(year);if(hp&&hp.price!=null)return it.kind==='heatbase'?hp.price:hp.cPrice;}
   if(typeof it.price==='number')return it.price;
   for(const id of itemMeterIds(it)){const m=meterById(id);if(m&&priceOf(m))return priceOf(m);}
   const m0=meterById(itemMeterIds(it)[0]);
@@ -767,6 +793,7 @@ function itemPrice(it){
 /* Verbrauch eines Postens je Monat: Summe der Zähler × Vorzeichen × Anteil */
 function itemMonthly(it,cache){
   if(it.kind==='wwsplit')return wwSplitMonthly(it,cache);
+  if(it.kind==='heatbase'){const G=cache[it.main]||(cache[it.main]=monthly(it.main)),out={};for(const ym of Object.keys(G))out[ym]={v:G[ym].v*it.base*it.share,part:G[ym].days<dim(ym)*0.97,days:G[ym].days};return out;}
   const per=it.terms.map(t=>({t,mo:cache[t.meterId]||(cache[t.meterId]=monthly(t.meterId))}));
   const keys=new Set();per.forEach(x=>Object.keys(x.mo).forEach(k=>keys.add(k)));
   const out={};
@@ -805,18 +832,27 @@ function wwSplitMonthly(it,cache){
 }
 function billingCalc(year){
   const cache={},months=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`);
-  return (billing&&billing.parties||[]).map(p=>{
-    const items=p.items.map(it=>{
+  const hp=heatPrice(year),parties=(billing&&billing.parties)||[];
+  // Grundanteil der Wärme: fester Schlüssel je Partei (leer bei allen = gleich verteilt)
+  let keys=null;
+  if(hp&&hp.price!=null&&hp.base>0){
+    const def=parties.some(p=>typeof p.baseShare==='number'),raw=parties.map(p=>def?(typeof p.baseShare==='number'?p.baseShare:0):1),sum=raw.reduce((a,v)=>a+v,0);
+    keys=raw.map(v=>sum>0?v/sum:0);
+  }
+  return parties.map((p,pi)=>{
+    const its=keys&&keys[pi]>0?[...p.items,{id:'_wbase',label:`Wärme Grundanteil`,kind:'heatbase',main:hp.H.main,base:hp.base,share:keys[pi],terms:[]}]:p.items;
+    const items=its.map(it=>{
       const mo=itemMonthly(it,cache);let v=0,n=0,part=false,days=0;
       for(const ym of months)if(mo[ym]){v+=mo[ym].v;n++;days+=mo[ym].days||0;if(mo[ym].part)part=true;}
-      const price=itemPrice(it);
+      const price=itemPrice(it,year),inHeat=!!(hp&&hp.price!=null&&isGasHeatItem(it));
       if(it.kind==='wwsplit'){let e=0;const E=cache[it.energy]||{};for(const ym of months)if(E[ym])e+=E[ym].v;it._share=e>0&&n?v/e:null;}
-      return {it,mo,v:n?v:null,n,days,part:part||n<12,unit:itemUnit(it),price,self:!!it.noCost,cost:n&&price!=null&&!it.noCost?v*price:null};
+      return {it,mo,v:n?v:null,n,days,part:part||n<12,unit:itemUnit(it),price,self:!!it.noCost||inHeat,inHeat,heat:!!(hp&&hp.price!=null&&isHeatItem(it)),cost:n&&price!=null&&!it.noCost&&!inHeat?v*price:null};
     });
     return {p,items,total:items.reduce((a,x)=>a+(x.cost||0),0),anyCost:items.some(x=>x.cost!=null),months};
   });
 }
 function itemText(it){
+  if(it.kind==='heatbase')return `${fmt(it.share*100,1)} % von ${fmt(it.base*100,0)} % der Wärme am Gesamtzähler – fest verteilt (Verluste von Kessel, Speicher, Leitungen), zum vollen Wärmepreis`;
   if(it.kind==='wwsplit'){const m=meterById(it.energy);return 'Warmwasser-Aufteilung von '+(m?shortN(m):'?')+' nach Warmwassermenge ('+(it.side==='other'?'Partei ohne Warmwasserzähler':'Partei mit Warmwasserzähler')+(it.total?', mit Zähler Zuleitung WWB':', geschätzt')+(typeof it.ratio==='number'?', Warmwasseranteil andere Partei '+fmt(it.ratio,0)+' %':'')+')'+(it._share!=null?' · Anteil '+fmt(it._share*100,1)+' %':'');}
   return it.terms.map(termText).join(' ');
 }
@@ -885,6 +921,7 @@ function billingChecks(year,B){
   let lastAny=0,firstAny=12;for(const b of B)for(const x of b.items)b.months.forEach((ym,i)=>{if(x.mo[ym]){lastAny=Math.max(lastAny,i+1);firstAny=Math.min(firstAny,i);}});
   const groups={};
   for(const b of B)for(const x of b.items){
+    if(x.it.kind==='heatbase')continue; // Grundanteil ist Kostenverteilung, kein Verbrauch
     const m=meterById(x.it.kind==='wwsplit'?x.it.energy:(x.it.terms[0]||{}).meterId);if(!m)continue;
     const k=catOf(m)+'|'+m.unit;(groups[k]||(groups[k]={cat:catOf(m),unit:m.unit,items:[]})).items.push({x,b});
   }
@@ -904,7 +941,8 @@ function billingChecks(year,B){
     const neg=b.months.filter(ym=>x.mo[ym]&&x.mo[ym].v<-1e-9);
     if(neg.length)out.push({l:'warn',t:`${b.p.name} · ${x.it.label}: negativer Verbrauch in ${ranges(neg)} – meist liegen die Ablesungen der Zähler unterschiedlich weit auseinander oder ein Stand ist falsch.`});
     const miss=b.months.filter((ym,i)=>!x.mo[ym]&&i<lastAny&&i>=firstAny);
-    if(miss.length&&x.v!=null)out.push({l:'info',t:`${b.p.name} · ${x.it.label}: ${ranges(miss)} nicht berechenbar (nicht alle nötigen Zähler haben Werte) – fehlt in Kosten und Kontrollsumme.`});
+    if(miss.length&&x.v!=null&&!x.inHeat)out.push({l:'info',t:`${b.p.name} · ${x.it.label}: ${ranges(miss)} nicht berechenbar (nicht alle nötigen Zähler haben Werte) – fehlt in Kosten und Kontrollsumme.`});
+    if(x.inHeat)continue;
     if(x.v!=null&&x.days<maxDays*0.9)out.push({l:'warn',t:`${b.p.name} · ${x.it.label}: nur ${x.days} Tag${x.days===1?'':'e'} erfasst (andere Posten ${maxDays} Tage) – Wert ist nicht mit den anderen vergleichbar, meist fehlen frühere Stände eines Zählers.`});
     if(x.price==null&&!x.self)out.push({l:'warn',t:`${b.p.name} · ${x.it.label}: Preis fehlt.`});
   }
@@ -919,8 +957,28 @@ function billingChecks(year,B){
     let t=`Warmwasserbereitung: ${ms.length} Monat${ms.length===1?'':'e'} geschätzt (kein Zähler in der Zuleitung). ${b.p.name} bekommt ${sh!=null?fmt(sh*100,1)+' %':'–'}, die andere Partei ${sh!=null?fmt((1-sh)*100,1)+' %':'–'}.`;
     if(typeof x.it.ratio==='number')t+=` Fester Warmwasseranteil der anderen Partei: ${fmt(x.it.ratio,0)} %.`;
     else if(p!=null){t+=` Angenommen wird derselbe Warmwasseranteil wie bei ${b.p.name}: ${fmt(p*100,0)} % des Wassers.`;
-      if(p>0.6||p<0.15){out.push({l:'warn',t:t+` Üblich sind etwa 25–45 %. Ist der Kaltwasserzähler richtig erfasst (läuft dort z. B. auch das WC)? Sonst unter „Bearbeiten“ einen festen Anteil eintragen oder den Zähler in der Zuleitung zur Warmwasserbereitung nachrüsten.`});continue;}}
+      if(p>0.9||p<0.1){out.push({l:'warn',t:t+` Das ist sehr ungewöhnlich (mit WC über Brunnenwasser sind etwa 40–80 % normal). Kalt- und Warmwasserzähler prüfen, sonst unter „Bearbeiten“ einen festen Anteil eintragen.`});continue;}}
     out.push({l:'info',t});
+  }
+  // Wärmepreis aus Brennstoff
+  const hp=heatPrice(year);
+  if(hp){
+    if(!hp.fuel.length&&!(hp.gasCost>0))out.push({l:'warn',t:`Wärme: keine Holzeinkäufe für ${year} erfasst – Heizung und Warmwasser werden mit den eingetragenen Preisen berechnet. Einkäufe unter „⚙️ Bearbeiten“ → Wärmeerzeugung eintragen.`});
+    else if(hp.price!=null){
+      out.push({l:'info',t:`Wärmepreis ${year}: ${fmt(hp.price,4)} €/kWh = Brennstoff ${eur(hp.cost)} (Holz ${fmt(hp.srm,1)} SRM ${eur(hp.wood)}${hp.gasM3!=null?`, Gas ${fmtV(hp.gasM3)} m³ ${hp.gasCost!=null?eur(hp.gasCost):'ohne Preis'}`:''}) ÷ ${fmtV(hp.heat)} kWh Wärme`+(hp.est?` (davon ${fmt(hp.est,1)} Monate hochgerechnet – vorläufig)`:'')+(hp.base?`. ${fmt(hp.base*100,0)} % fest verteilt, ${fmt((1-hp.base)*100,0)} % nach Verbrauch (${fmt(hp.cPrice,4)} €/kWh).`:'.')});
+      if(hp.gasM3!=null&&hp.gasM3>0&&hp.gasCost==null)out.push({l:'warn',t:`Gas-Reserve: ${fmtV(hp.gasM3)} m³ verbraucht, aber kein Gaspreis eingetragen – fehlt im Wärmepreis.`});
+      if(hp.eta!=null){
+        const e=hp.eta*100,ok=e>=50&&e<=95;
+        out.push({l:ok?'ok':'warn',t:`Holzmenge passt ${ok?'':'nicht '}zur Wärme: Brennstoff enthält ca. ${fmtV(hp.fuelKwh)} kWh, gemessen ${fmtV(hp.heat)} kWh → Nutzungsgrad ${fmt(e,0)} %`+(ok?' (üblich 60–85 %).':e<50?` – zu niedrig. Ist Holz für ${year} doppelt oder zu früh eingetragen (Vorrat fürs Folgejahr)? Energiegehalt je SRM prüfen.`:` – zu hoch. Fehlt eine Holzlieferung für ${year} oder wurde Vorrat aus dem Vorjahr verheizt?`)});
+      }
+      // Kosten vollständig verteilt?
+      const hb=B.flatMap(b=>b.items.filter(x=>x.heat&&x.cost!=null));
+      const dist=hb.reduce((a,x)=>a+x.cost,0),G=monthly(hp.H.main),ms=B.length?B[0].months.filter(ym=>G[ym]&&hb.every(x=>!x.it||x.it.kind==='heatbase'||x.mo[ym])):[];
+      const should=ms.reduce((a,ym)=>a+G[ym].v,0)*hp.price;
+      const distM=hb.reduce((a,x)=>a+ms.reduce((s,ym)=>s+(x.mo[ym]?x.mo[ym].v*x.price:0),0),0);
+      if(should>0){const ok=Math.abs(distM-should)/should<0.005;out.push({l:ok?'ok':'warn',t:`Wärmekosten ${ok?'vollständig':'nicht vollständig'} verteilt: ${eur(distM)} von ${eur(should)} (${ms.length} Monate)`+(ok?'':' – Heizungs- und Warmwasserposten prüfen.')});}
+    }
+    for(const b of B)for(const x of b.items)if(x.inHeat)out.push({l:'info',t:`${b.p.name} · ${x.it.label}: Gas ist Reserve der Heizung und steckt im Wärmepreis – wird nicht extra berechnet.`});
   }
   return out;
 }
@@ -932,7 +990,7 @@ function billingOverview(B){
     h+=`<tr><td>${esc(l)}</td>`+B.map(b=>{
       const xs=b.items.filter(x=>(x.it.label||'Posten')===l);
       if(!xs.length)return '<td class="mut">–</td>';
-      return '<td>'+xs.map(x=>`<span class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':(x.part?'~':'')+fmtV(x.v)+' <span class="u">'+esc(x.unit)+'</span>'}</span><small>${x.self?'zahlt selbst':x.cost!=null?eur(x.cost):(x.price==null?'Preis fehlt':'')}</small>`).join('')+'</td>';
+      return '<td>'+xs.map(x=>`<span class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':x.it.kind==='heatbase'?fmt(x.it.share*100,0)+' <span class="u">% fest</span>':(x.part?'~':'')+fmtV(x.v)+' <span class="u">'+esc(x.unit)+'</span>'}</span><small>${x.inHeat?'im Wärmepreis':x.self?'zahlt selbst':x.cost!=null?eur(x.cost):(x.price==null?'Preis fehlt':'')}</small>`).join('')+'</td>';
     }).join('')+'</tr>';
   }
   h+=`<tr class="sum"><td>Kosten gesamt</td>${B.map(b=>`<td>${b.anyCost?eur(b.total):'–'}</td>`).join('')}</tr></tbody></table>`;
@@ -943,8 +1001,8 @@ function billingDetails(b){
   let h='';
   for(const x of b.items){
     const ms=b.months.filter(ym=>x.mo[ym]);
-    h+=`<div class="bi"><div class="h"><span>${esc(x.it.label||'Posten')}</span><span class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':(x.part?'~':'')+fmtV(x.v)+' '+esc(x.unit)}</span></div>
-      <div class="f">${x.self?'zahlt selbst – nur Verbrauch, nicht in Kosten und Abschlägen':x.cost!=null?eur(x.cost)+' · '+esc(String(x.price).replace('.',','))+' €/'+esc(x.unit):(x.price==null?'<span class="warn">Preis fehlt</span>':'')}</div>
+    h+=`<div class="bi"><div class="h"><span>${esc(x.it.label||'Posten')}</span><span class="${x.v!=null&&x.v<0?'warn':''}">${x.v==null?'–':x.it.kind==='heatbase'?fmt(x.it.share*100,0)+' % fest':(x.part?'~':'')+fmtV(x.v)+' '+esc(x.unit)}</span></div>
+      <div class="f">${x.inHeat?'Brennstoff der Reserveheizung – steckt im Wärmepreis, wird nicht extra berechnet':x.self?'zahlt selbst – nur Verbrauch, nicht in Kosten und Abschlägen':x.cost!=null?eur(x.cost)+' · '+fmt(x.price,x.price<1?4:2)+' €/'+esc(x.unit)+(x.heat?(x.it.kind==='heatbase'?' (voller Wärmepreis)':' (Verbrauchsanteil)'):''):(x.price==null?'<span class="warn">Preis fehlt</span>':'')}</div>
       <details><summary>Berechnung und Monatswerte</summary><div class="f">${esc(itemText(x.it))}</div>
       ${ms.length?`<table class="bo" style="font-size:13px;margin-top:4px"><tbody>${ms.map(ym=>{const o=x.mo[ym];return `<tr><td>${MONTHN[+ym.slice(5)-1]}</td><td class="${o.v<0?'warn':''}">${o.part?'~':''}${fmtV(o.v)} ${esc(x.unit)}</td>${x.it.kind==='wwsplit'?`<td class="mut">${fmt(o.share*100,1)} %${o.measured?'':' ≈'}</td>`:''}</tr>`;}).join('')}</tbody></table>`:'<div class="f">Keine Werte in diesem Jahr.</div>'}
       </details></div>`;
@@ -960,7 +1018,8 @@ function billingView(selY,ys){
   if(selParty&&!B.some(b=>b.p.id===selParty))selParty=null;
   let h=`<div class="panel"><h2>🧾 Abrechnung ${esc(year||'')}</h2>${selY==='alle'?'<div class="mut" style="font-size:13px;margin-bottom:6px">Jahr oben wählen – gezeigt wird '+esc(year||'')+'.</div>':''}`;
   h+='<div class="tw">'+billingOverview(B)+'</div>';
-  h+=`<div class="mut" style="font-size:12px;margin-top:8px">~ = nicht alle Monate vollständig erfasst · Kosten ohne Grundgebühren</div></div>`;
+  const hpv=year?heatPrice(year):null;
+  h+=`<div class="mut" style="font-size:12px;margin-top:8px">~ = nicht alle Monate vollständig erfasst · Kosten ohne Grundgebühren${hpv&&hpv.price!=null?` · Wärmepreis ${fmt(hpv.price,4)} €/kWh aus Brennstoffkosten${hpv.est?' (vorläufig)':''}${hpv.base?`, ${fmt(hpv.base*100,0)} % fest verteilt`:''}`:''}</div></div>`;
   const ck=year?billingChecks(year,B):[];
   if(ck.length){
     const ic={ok:'✅',warn:'⚠️',info:'ℹ️'},nw=ck.filter(c=>c.l==='warn').length;
@@ -993,9 +1052,8 @@ function billingTemplate(){
       it('Heizung',[T('16015427'),T('16015433',-1),T('16015436',-1)]),
       ww('own'),
       Object.assign(it('Strom',[T('62285253')]),{noCost:true}),
-      it('Gas',[T('2541480020')]),
     ]},
-  ]};
+  ],heat:{main:id('16015427'),gasMeter:id('2541480020')||undefined,kwhPerSrm:1250,base:50},fuel:(billing&&billing.fuel)||[]};
 }
 function billingDialog(){
   let B=JSON.parse(JSON.stringify(billing&&billing.parties?billing:{parties:[]}));
@@ -1005,7 +1063,7 @@ function billingDialog(){
     if(!B.parties.length)h+=`<div class="row2"><button class="btn pri" id="btpl">Vorlage Taubert / Schneider laden</button></div>`;
     B.parties.forEach((p,pi)=>{
       h+=`<div class="panel" style="margin-top:12px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-pn="${pi}" value="${esc(p.name)}" placeholder="Name der Partei" style="flex:3"><button class="btn sm danger" data-pdel="${pi}" style="flex:0">✕</button></div>
-        <div class="row2" style="margin-top:6px"><input type="text" inputmode="decimal" data-padv="${pi}" value="${p.advance!=null?esc(String(p.advance).replace('.',',')):''}" placeholder="Abschlag € / Monat" style="flex:1;min-width:120px"><input type="text" inputmode="decimal" data-pfix="${pi}" value="${p.fixed!=null?esc(String(p.fixed).replace('.',',')):''}" placeholder="Fixkosten € / Jahr" style="flex:1;min-width:120px"></div>`;
+        <div class="row2" style="margin-top:6px"><input type="text" inputmode="decimal" data-padv="${pi}" value="${p.advance!=null?esc(String(p.advance).replace('.',',')):''}" placeholder="Abschlag € / Monat" style="flex:1;min-width:120px"><input type="text" inputmode="decimal" data-pfix="${pi}" value="${p.fixed!=null?esc(String(p.fixed).replace('.',',')):''}" placeholder="Fixkosten € / Jahr" style="flex:1;min-width:120px"></div>${B.heat&&B.heat.main?`<div class="row2" style="margin-top:6px;align-items:center"><span class="mut" style="flex:0 0 150px;font-size:13px">Anteil am Wärme-Grundanteil</span><input type="text" inputmode="decimal" data-pbs="${pi}" value="${typeof p.baseShare==='number'?esc(String(p.baseShare).replace('.',',')):''}" placeholder="% – leer bei allen = gleich" style="flex:2"></div>`:''}`;
       p.items.forEach((it,ii)=>{
         h+=`<div style="border-top:1px solid var(--line);margin-top:10px;padding-top:8px"><div class="row2" style="margin-top:0;align-items:center"><input type="text" data-il="${pi}.${ii}" value="${esc(it.label)}" placeholder="Posten, z. B. Wasser" style="flex:3"><input type="text" data-ip="${pi}.${ii}" value="${it.price!=null?esc(String(it.price).replace('.',',')):''}" placeholder="Preis (optional)" style="flex:2;min-width:90px"><button class="btn sm danger" data-idel="${pi}.${ii}" style="flex:0">✕</button></div>`;
         h+=`<label style="display:flex;align-items:center;gap:8px;margin:6px 0 0;font-size:14px"><input type="checkbox" data-inc="${pi}.${ii}" ${it.noCost?'checked':''} style="width:auto"> zahlt selbst (nur Verbrauch zeigen, nicht abrechnen)</label>`;
@@ -1025,7 +1083,29 @@ function billingDialog(){
       });
       h+=`<div class="row2"><button class="btn sm" data-iadd="${pi}">+ Posten</button></div></div>`;
     });
-    h+=`<div class="row2"><button class="btn" id="padd">+ Partei</button></div><div class="row2"><button class="btn" id="bcancel">Abbrechen</button><button class="btn pri" id="bsave">Speichern</button></div>`;
+    h+=`<div class="row2"><button class="btn" id="padd">+ Partei</button></div>`;
+    {
+      const H=B.heat||{},sel=(k,none)=>`<select data-hf="${k}" style="flex:3">${none?`<option value="">${none}</option>`:''}${meters.map(m=>`<option value="${m.id}" ${m.id===H[k]?'selected':''}>${esc(m.name)}</option>`).join('')}</select>`;
+      const num=(k,ph,v)=>`<input type="text" inputmode="decimal" data-hn="${k}" value="${typeof v==='number'?esc(String(v).replace('.',',')):''}" placeholder="${ph}" style="flex:3">`;
+      const lab=t=>`<span class="mut" style="flex:0 0 150px;font-size:13px">${t}</span>`;
+      h+=`<div class="panel" style="margin-top:12px"><h3 style="margin-top:0">🔥 Wärmeerzeugung (Holzvergaser)</h3><div class="mut" style="font-size:13px">Wärmepreis = Brennstoffkosten des Jahres (Holz + Gas der Reserveheizung) ÷ kWh am Gesamtwärmezähler. Gilt für alle Wärme-Posten statt der dort eingetragenen Preise.</div>
+        <div class="row2" style="align-items:center">${lab('Gesamtwärmezähler')}${sel('main','– keiner (Preise selbst eintragen) –')}</div>`;
+      if(H.main){
+        h+=`<div class="row2" style="align-items:center">${lab('Gaszähler Reserve')}${sel('gasMeter','– keine Gas-Reserve –')}</div>
+          <div class="row2" style="align-items:center">${lab('Gaspreis € / m³')}${num('gasPrice','z. B. 1,20 (Arbeitspreis)',H.gasPrice)}</div>
+          <div class="row2" style="align-items:center">${lab('Energie je SRM Holz (kWh)')}${num('kwhPerSrm','1250 (gemischt) · Buche 1450 · Fichte 1050',H.kwhPerSrm)}</div>
+          <div class="row2" style="align-items:center">${lab('Grundanteil fest (%)')}${num('base','z. B. 50 – Rest nach Verbrauch',H.base)}</div>
+          <h4 style="margin:14px 0 4px">Holzeinkäufe</h4><div class="mut" style="font-size:12px">„Für Jahr“ = Jahr, in dem das Holz verheizt wird (Vorrat fürs nächste Jahr dort eintragen).</div>`;
+        (B.fuel||[]).slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).forEach(f=>{
+          const fi=B.fuel.indexOf(f);
+          const c=(l,inp)=>`<label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--mut)">${l}${inp}</label>`;
+          h+=`<div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px 8px;align-items:end;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)">${c('Datum',`<input type="date" data-fd="${fi}" value="${esc(f.date||'')}">`)}${c('Schüttraummeter',`<input type="text" inputmode="decimal" data-fs="${fi}" value="${typeof f.srm==='number'?esc(String(f.srm).replace('.',',')):''}" placeholder="SRM">`)}<span></span>${c('Kosten gesamt €',`<input type="text" inputmode="decimal" data-fc="${fi}" value="${typeof f.cost==='number'?esc(String(f.cost).replace('.',',')):''}" placeholder="€">`)}${c('verheizt im Jahr',`<input type="text" inputmode="numeric" data-fy="${fi}" value="${esc(f.year||'')}" placeholder="Jahr">`)}<button class="btn sm danger" data-fdel="${fi}" title="Einkauf löschen">✕</button></div>`;
+        });
+        h+=`<div class="row2"><button class="btn sm" id="fadd">+ Holzeinkauf</button></div>`;
+      }
+      h+='</div>';
+    }
+    h+=`<div class="row2"><button class="btn" id="bcancel">Abbrechen</button><button class="btn pri" id="bsave">Speichern</button></div>`;
     layer(h);
     const at=s=>s.split('.').map(Number);
     document.querySelectorAll('[data-pn]').forEach(e=>e.oninput=()=>{B.parties[+e.dataset.pn].name=e.value;});
@@ -1047,6 +1127,16 @@ function billingDialog(){
     document.querySelectorAll('[data-idel]').forEach(e=>e.onclick=()=>{const [p,i]=at(e.dataset.idel);if(confirm('Posten löschen?')){B.parties[p].items.splice(i,1);draw();}});
     document.querySelectorAll('[data-iadd]').forEach(e=>e.onclick=()=>{B.parties[+e.dataset.iadd].items.push({id:uid(),label:'',terms:[{meterId:meters[0].id,sign:1,share:100}]});draw();});
     document.querySelectorAll('[data-pdel]').forEach(e=>e.onclick=()=>{if(confirm('Partei „'+(B.parties[+e.dataset.pdel].name||'')+'“ löschen?')){B.parties.splice(+e.dataset.pdel,1);draw();}});
+    document.querySelectorAll('[data-pbs]').forEach(e=>e.oninput=()=>num(e,'baseShare',+e.dataset.pbs));
+    document.querySelectorAll('[data-hf]').forEach(e=>e.onchange=()=>{B.heat=B.heat||{};if(e.value)B.heat[e.dataset.hf]=e.value;else delete B.heat[e.dataset.hf];if(!B.heat.main){delete B.heat;}else if(e.dataset.hf==='main'&&B.heat.base==null){B.heat.base=50;B.heat.kwhPerSrm=B.heat.kwhPerSrm||1250;}draw();});
+    document.querySelectorAll('[data-hn]').forEach(e=>e.oninput=()=>{const k=e.dataset.hn,v=parseNum(e.value);if(e.value.trim()===''||v==null)delete B.heat[k];else B.heat[k]=v;});
+    const fset=(e,k,f)=>{const x=B.fuel[+e.dataset[k]];f(x,e.value);};
+    document.querySelectorAll('[data-fd]').forEach(e=>e.onchange=()=>fset(e,'fd',(x,v)=>{x.date=v;if(!x.year&&v)x.year=v.slice(0,4);}));
+    document.querySelectorAll('[data-fs]').forEach(e=>e.oninput=()=>fset(e,'fs',(x,v)=>{const n=parseNum(v);if(n==null)delete x.srm;else x.srm=n;}));
+    document.querySelectorAll('[data-fc]').forEach(e=>e.oninput=()=>fset(e,'fc',(x,v)=>{const n=parseNum(v);if(n==null)delete x.cost;else x.cost=n;}));
+    document.querySelectorAll('[data-fy]').forEach(e=>e.oninput=()=>fset(e,'fy',(x,v)=>{if(/^\d{4}$/.test(v.trim()))x.year=v.trim();else delete x.year;}));
+    document.querySelectorAll('[data-fdel]').forEach(e=>e.onclick=()=>{B.fuel.splice(+e.dataset.fdel,1);draw();});
+    if($('#fadd'))$('#fadd').onclick=()=>{B.fuel=B.fuel||[];const d=today();B.fuel.push({id:uid(),date:d,year:d.slice(0,4)});draw();};
     $('#padd').onclick=()=>{B.parties.push({id:uid(),name:'',items:[]});draw();};
     if($('#btpl'))$('#btpl').onclick=()=>{B=billingTemplate();draw();};
     $('#bcancel').onclick=closeLayer;

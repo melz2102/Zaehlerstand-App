@@ -67,6 +67,7 @@ function cleanBilling(b) {
   const money = v => (typeof v === 'number' && isFinite(v) && v >= 0 && v < 1e7 ? Math.round(v * 100) / 100 : undefined);
   const parties = b.parties.slice(0, 8).filter(x => x && isId(x.id)).map(x => ({
     id: x.id, name: txt(x.name, 60), advance: money(x.advance), fixed: money(x.fixed),
+    baseShare: typeof x.baseShare === 'number' && x.baseShare >= 0 && x.baseShare <= 100 ? x.baseShare : undefined, // Anteil am Wärme-Grundanteil (%)
     items: (Array.isArray(x.items) ? x.items : []).slice(0, 15).filter(i => i && isId(i.id)).map(i => {
       const o = { id: i.id, label: txt(i.label, 60), terms: (Array.isArray(i.terms) ? i.terms : []).slice(0, 12).filter(t => t && isId(t.meterId)).map(t => ({
         meterId: t.meterId, sign: t.sign === -1 ? -1 : 1, share: Math.max(0, Math.min(100, Number(t.share) || 0)),
@@ -81,7 +82,19 @@ function cleanBilling(b) {
       return o;
     }),
   }));
-  return { parties };
+  const out = { parties };
+  // Wärmeerzeugung: Holzvergaser (Einkäufe) + Gas-Reserve; Wärmepreis = Brennstoffkosten ÷ kWh am Gesamtzähler
+  const h = b.heat;
+  if (h && typeof h === 'object' && isId(h.main)) {
+    const num = (v, lo, hi) => (typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : undefined);
+    out.heat = { main: h.main, gasMeter: isId(h.gasMeter) ? h.gasMeter : undefined, gasPrice: num(h.gasPrice, 0, 100), gasKwh: num(h.gasKwh, 1, 20),
+      kwhPerSrm: num(h.kwhPerSrm, 100, 5000), base: num(h.base, 0, 100) };
+  }
+  if (Array.isArray(b.fuel)) out.fuel = b.fuel.slice(0, 300).filter(f => f && isId(f.id)).map(f => ({
+    id: f.id, date: /^\d{4}-\d\d-\d\d$/.test(f.date) ? f.date : undefined, year: /^\d{4}$/.test(String(f.year)) ? String(f.year) : undefined,
+    srm: typeof f.srm === 'number' && f.srm >= 0 && f.srm < 1e5 ? f.srm : undefined, cost: money(f.cost), note: txt(f.note, 80),
+  }));
+  return out;
 }
 async function applySync(p) {
   return withLock(async () => {
