@@ -76,6 +76,7 @@ function cleanBilling(b) {
       if (i.kind === 'wwsplit') { // Warmwasser-Energie nach Warmwassermenge aufteilen
         o.kind = 'wwsplit'; o.side = i.side === 'other' ? 'other' : 'own';
         for (const k of ['energy', 'warm', 'cold', 'main', 'total']) if (isId(i[k])) o[k] = i[k];
+        if (typeof i.ratio === 'number' && i.ratio > 0 && i.ratio <= 100) o.ratio = i.ratio; // fester Warmwasseranteil der anderen Partei (%)
       }
       return o;
     }),

@@ -155,7 +155,7 @@ const parseNum=s=>{const v=parseFloat(String(s).trim().replace(/\s/g,'').replace
 const meterById=id=>meters.find(m=>m.id===id);
 const priceOf=m=>typeof m.price==='number'&&m.price>0?m.price:null;
 const eur=v=>v==null?'–':Number(v).toLocaleString('de-DE',{style:'currency',currency:'EUR'});
-const colorOf=m=>COLORS[meters.indexOf(m)%COLORS.length];
+const colorOf=m=>COLORS[Math.max(0,meters.findIndex(x=>x.id===m.id))%COLORS.length];
 
 function series(meterId){
   const list=readings.filter(r=>r.meterId===meterId).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:(a.created||0)-(b.created||0));
@@ -228,10 +228,16 @@ async function render(){
   const mon={};cm.forEach(m=>mon[m.id]=monthly(m.id));
   const inYear=ym=>selYear==='alle'||ym.startsWith(selYear);
   const tot=m=>Object.entries(mon[m.id]).filter(([k])=>inYear(k)).reduce((a,[,o])=>a+o.v,0);
+  /* Unterzähler (aus der Abrechnung, z. B. Gesamt − WWB − Taubert) nicht doppelt zählen */
+  const par=meterParents(),inCm=id=>cm.some(x=>x.id===id);
+  const isTop=m=>!(par[m.id]&&inCm(par[m.id]));
+  const ownV=(m,ym)=>{const o=mon[m.id][ym];if(!o)return null;let v=o.v;for(const k of cm)if(par[k.id]===m.id&&mon[k.id][ym])v-=mon[k.id][ym].v;return v;};
+  const effP=m=>priceOf(m)||(par[m.id]&&inCm(par[m.id])?priceOf(meterById(par[m.id])):null);
+  const hier=cm.some(m=>!isTop(m));
   const cov=m=>Object.entries(mon[m.id]).filter(([k])=>inYear(k)).reduce((a,[,o])=>a+o.days,0);
-  const hasPrice=cm.some(priceOf);
-  const costYm=ym=>cm.reduce((a,m)=>a+((mon[m.id][ym]&&priceOf(m))?mon[m.id][ym].v*priceOf(m):0),0);
-  const costTot=cm.reduce((a,m)=>a+(priceOf(m)?tot(m)*priceOf(m):0),0);
+  const hasPrice=cm.some(effP);
+  const costYm=ym=>cm.reduce((a,m)=>{const v=ownV(m,ym),p=effP(m);return a+(v!=null&&p?v*p:0);},0);
+  const costTot=[...new Set(cm.flatMap(m=>Object.keys(mon[m.id])))].filter(inYear).reduce((a,ym)=>a+costYm(ym),0);
   let h='';
   if(readings.length&&!readings.some(r=>r.date.startsWith(today().slice(0,7))))h+=`<div class="panel warn">📷 Für ${new Date().toLocaleString('de-DE',{month:'long'})} sind noch keine Zählerstände erfasst.</div>`;
   if(!persistent)h+='<div class="panel warn">⚠️ Speicher im Browser nicht verfügbar – Daten gehen beim Schließen verloren. Bitte regelmäßig unter „Daten“ sichern.</div>';
@@ -253,13 +259,19 @@ async function render(){
   h+='</div>';
   /* Diagramm */
   /* Wasser: Kalt-/Warmwasser sind Unterzähler des Hauptzählers, daher keine Summe. Sonst: Summe aller Zähler oben, darunter jeder einzeln. */
-  if(selCat!=='Wasser'&&cm.length>1)h+=`<div class="panel"><h2>${CATICON[selCat]||''} ${selCat} gesamt – Verbrauch pro Monat${selYear==='alle'?'':' '+selYear}</h2>`+stackChart(cm,mon,months)+'</div>';
+  if((selCat!=='Wasser'||hier)&&cm.length>1){
+    // Hauptzähler nur mit dem Rest (ohne Unterzähler) stapeln, damit die Summe dem Hauptzähler entspricht
+    const monD={},cmD=cm.map(m=>{
+      if(cm.some(k=>par[k.id]===m.id)){monD[m.id]={};for(const ym of Object.keys(mon[m.id]))monD[m.id][ym]={...mon[m.id][ym],v:Math.max(0,ownV(m,ym))};return {...m,name:m.name+' – Rest'};}
+      monD[m.id]=mon[m.id];return m;});
+    h+=`<div class="panel"><h2>${CATICON[selCat]||''} ${selCat} gesamt – Verbrauch pro Monat${selYear==='alle'?'':' '+selYear}</h2>`+stackChart(cmD,monD,months)+(hier?'<div class="mut" style="font-size:12px">Unterzähler sind im Hauptzähler enthalten – gestapelt ergibt sich der Hauptzähler (laut Abrechnung).</div>':'')+'</div>';
+  }
   for(const m of cm)h+=`<div class="panel"><h2 style="color:${colorOf(m)}">${CATICON[selCat]||''} ${esc(m.name)} – pro Monat${selYear==='alle'?'':' '+selYear}</h2>`+stackChart([m],mon,months)+'</div>';
   /* Jahresvergleich */
   if(ys.length>=2){
     const yrs=ys.slice(-4),units=[...new Set(cm.map(m=>m.unit))];
-    const val=(y,mo)=>{const ym=`${y}-${String(mo).padStart(2,'0')}`;let v=0,any=false;for(const m of cm){const o=mon[m.id][ym];if(o){v+=o.v;any=true;}}return any?v:null;};
-    const cst=(y,mo)=>{const ym=`${y}-${String(mo).padStart(2,'0')}`;return cm.reduce((a,m)=>a+((mon[m.id][ym]&&priceOf(m))?mon[m.id][ym].v*priceOf(m):0),0);};
+    const val=(y,mo)=>{const ym=`${y}-${String(mo).padStart(2,'0')}`;let v=0,any=false;for(const m of cm.filter(isTop)){const o=mon[m.id][ym];if(o){v+=o.v;any=true;}}return any?v:null;};
+    const cst=(y,mo)=>costYm(`${y}-${String(mo).padStart(2,'0')}`);
     h+=`<div class="panel"><h2>Jahresvergleich ${esc(selCat)}${units.length===1?' <span class="mut">('+esc(units[0])+')</span>':''}</h2><div class="tw"><table><thead><tr><th>Monat</th>${yrs.map(y=>`<th>${y}</th>`).join('')}</tr></thead><tbody>`;
     for(let mo=1;mo<=12;mo++)h+=`<tr><td>${MONTHN[mo-1]}</td>${yrs.map(y=>{const v=val(y,mo);return `<td>${v==null?'–':fmtV(v)}</td>`;}).join('')}</tr>`;
     h+=`<tr class="sum"><td>Summe</td>${yrs.map(y=>{let t=0,n=0;for(let mo=1;mo<=12;mo++){const v=val(y,mo);if(v!=null){t+=v;n++;}}return `<td>${n?fmtV(t):'–'}${n&&n<12?' <span class="mut" title="nur '+n+' Monate erfasst">*</span>':''}</td>`;}).join('')}</tr>`;
@@ -733,6 +745,16 @@ function download(name,text,type){
 
 /* ---------- Abrechnung nach Parteien ---------- */
 function serialOf(name){const m=String(name).match(/(\d[\d ]{4,}\d)\s*\)?\s*$/);return m?m[1].replace(/\s/g,''):'';}
+/* Unterzähler aus der Abrechnung ableiten: Posten „+ A − B − C“ (je 100 %) => B und C liegen hinter A */
+function meterParents(){
+  const par={};
+  for(const p of (billing&&billing.parties)||[])for(const it of p.items||[]){
+    if(it.kind==='wwsplit'||!it.terms)continue;
+    const pos=it.terms.filter(t=>t.sign>0),neg=it.terms.filter(t=>t.sign<0);
+    if(pos.length===1&&neg.length&&pos[0].share===100)for(const t of neg)if(t.share===100&&t.meterId!==pos[0].meterId)par[t.meterId]=pos[0].meterId;
+  }
+  return par;
+}
 const itemMeterIds=it=>it.kind==='wwsplit'?[it.energy]:it.terms.map(t=>t.meterId);
 function itemUnit(it){const m=meterById(itemMeterIds(it)[0]);return m?m.unit:'';}
 function itemPrice(it){
@@ -749,9 +771,11 @@ function itemMonthly(it,cache){
   const keys=new Set();per.forEach(x=>Object.keys(x.mo).forEach(k=>keys.add(k)));
   const out={};
   for(const ym of keys){
-    let v=0,part=false;
-    for(const x of per){const o=x.mo[ym];if(!o){part=true;continue;}v+=x.t.sign*x.t.share/100*o.v;if(o.days<dim(ym)*0.97)part=true;}
-    out[ym]={v,part};
+    // fehlt ein Zähler in diesem Monat (z. B. Unterzähler noch nicht eingebaut), ist der Monat nicht berechenbar
+    if(per.some(x=>!x.mo[ym]))continue;
+    let v=0,part=false,days=99;
+    for(const x of per){const o=x.mo[ym];v+=x.t.sign*x.t.share/100*o.v;if(o.days<dim(ym)*0.97)part=true;days=Math.min(days,o.days);}
+    out[ym]={v,part,days};
   }
   return out;
 }
@@ -762,16 +786,20 @@ function wwSplitMonthly(it,cache){
   const E=mo(it.energy),W=mo(it.warm),C=mo(it.cold),H=mo(it.main),T=it.total?mo(it.total):{},out={};
   for(const ym of Object.keys(E)){
     const e=E[ym],w=W[ym],c=C[ym],h=H[ym],t=T[ym];
-    let part=e.days<dim(ym)*0.97||!w,share=0.5,other;
-    const ws=Math.max(0,w?w.v:0);
-    if(t&&t.days>=dim(ym)*0.97){other=Math.max(0,t.v-ws);t.used=true;}      // gemessen: Warmwasser gesamt (Zuleitung WWB) − gemessene Partei
-    else{                                                                   // geschätzt: Verhältnis der gemessenen Partei auf das Restwasser übertragen
-      if(!c||!h)part=true;
-      const cs=Math.max(0,c?c.v:0),wt=Math.max(0,(h?h.v:0)-ws-cs),p=ws+cs>0?ws/(ws+cs):0;other=p*wt;
+    if(!w)continue;                                                          // ohne Warmwasserzähler der gemessenen Partei keine Aufteilung
+    const meas=!!(t&&t.days>=dim(ym)*0.97);
+    if(!meas&&(!c||!h))continue;                                             // Schätzung braucht Kalt- und Hauptzähler
+    let part=e.days<dim(ym)*0.97,other;
+    const ws=Math.max(0,w.v);
+    if(meas)other=Math.max(0,t.v-ws);                                        // gemessen: Warmwasser gesamt (Zuleitung WWB) − gemessene Partei
+    else{                                                                    // geschätzt: Warmwasseranteil auf das Wasser der anderen Partei übertragen
+      const cs=Math.max(0,c.v),wt=Math.max(0,h.v-ws-cs),p=typeof it.ratio==='number'?it.ratio/100:(ws+cs>0?ws/(ws+cs):0);other=p*wt;
     }
-    if(ws+other>0)share=ws/(ws+other);else part=true;
+    if(!(ws+other>0))continue;
+    const share=ws/(ws+other);
     const own=it.side!=='other';
-    out[ym]={v:e.v*(own?share:1-share),part,share:own?share:1-share,measured:!!(t&&t.days>=dim(ym)*0.97)};
+    const days=Math.min(e.days,w.days,...(meas?[t.days]:[c.days,h.days]));
+    out[ym]={v:e.v*(own?share:1-share),part:part||days<dim(ym)*0.97,share:own?share:1-share,measured:meas,ws,other,cs:c?c.v:null,days};
   }
   return out;
 }
@@ -779,17 +807,17 @@ function billingCalc(year){
   const cache={},months=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`);
   return (billing&&billing.parties||[]).map(p=>{
     const items=p.items.map(it=>{
-      const mo=itemMonthly(it,cache);let v=0,n=0,part=false;
-      for(const ym of months)if(mo[ym]){v+=mo[ym].v;n++;if(mo[ym].part)part=true;}
+      const mo=itemMonthly(it,cache);let v=0,n=0,part=false,days=0;
+      for(const ym of months)if(mo[ym]){v+=mo[ym].v;n++;days+=mo[ym].days||0;if(mo[ym].part)part=true;}
       const price=itemPrice(it);
       if(it.kind==='wwsplit'){let e=0;const E=cache[it.energy]||{};for(const ym of months)if(E[ym])e+=E[ym].v;it._share=e>0&&n?v/e:null;}
-      return {it,mo,v:n?v:null,n,part:part||n<12,unit:itemUnit(it),price,self:!!it.noCost,cost:n&&price!=null&&!it.noCost?v*price:null};
+      return {it,mo,v:n?v:null,n,days,part:part||n<12,unit:itemUnit(it),price,self:!!it.noCost,cost:n&&price!=null&&!it.noCost?v*price:null};
     });
     return {p,items,total:items.reduce((a,x)=>a+(x.cost||0),0),anyCost:items.some(x=>x.cost!=null),months};
   });
 }
 function itemText(it){
-  if(it.kind==='wwsplit'){const m=meterById(it.energy);return 'Warmwasser-Aufteilung von '+(m?shortN(m):'?')+' nach Warmwassermenge ('+(it.side==='other'?'Partei ohne Warmwasserzähler':'Partei mit Warmwasserzähler')+(it.total?', mit Zähler Zuleitung WWB':', geschätzt')+')'+(it._share!=null?' · Anteil '+fmt(it._share*100,1)+' %':'');}
+  if(it.kind==='wwsplit'){const m=meterById(it.energy);return 'Warmwasser-Aufteilung von '+(m?shortN(m):'?')+' nach Warmwassermenge ('+(it.side==='other'?'Partei ohne Warmwasserzähler':'Partei mit Warmwasserzähler')+(it.total?', mit Zähler Zuleitung WWB':', geschätzt')+(typeof it.ratio==='number'?', Warmwasseranteil andere Partei '+fmt(it.ratio,0)+' %':'')+')'+(it._share!=null?' · Anteil '+fmt(it._share*100,1)+' %':'');}
   return it.terms.map(termText).join(' ');
 }
 function termText(t){const m=meterById(t.meterId);return (t.sign<0?'− ':'+ ')+(m?shortN(m)+(serialOf(m.name)?'':''):'?')+(t.share!==100?' ('+fmt(t.share,1)+' %)':'');}
@@ -848,6 +876,54 @@ function advanceTable(year,B){
   h+=row('Vorschlag Abschlag',a=>`<b>${eur(a.proposal)}</b><small>pro Monat${a.adv!=null&&a.adv>0?' ('+(a.proposal>=a.adv?'+':'')+fmt((a.proposal-a.adv)/a.adv*100,0)+' %)':''}</small>`);
   return h+'</tbody></table>';
 }
+/* Plausibilität: Kontrollsummen je Zählerart, negative Monate, Warmwasser-Schätzung, fehlende Preise */
+function billingChecks(year,B){
+  const par=meterParents(),out=[],months=B.length?B[0].months:[];
+  const mn=ym=>MONTHN[+ym.slice(5)-1];
+  const ranges=list=>{const ix=list.map(ym=>+ym.slice(5)-1),r=[];for(let i=0;i<ix.length;i++){let j=i;while(j+1<ix.length&&ix[j+1]===ix[j]+1)j++;r.push(j>i?MONTHN[ix[i]]+'–'+MONTHN[ix[j]]:MONTHN[ix[i]]);i=j;}return r.join(', ');};
+  let maxDays=0;for(const b of B)for(const x of b.items)maxDays=Math.max(maxDays,x.days||0);
+  let lastAny=0,firstAny=12;for(const b of B)for(const x of b.items)b.months.forEach((ym,i)=>{if(x.mo[ym]){lastAny=Math.max(lastAny,i+1);firstAny=Math.min(firstAny,i);}});
+  const groups={};
+  for(const b of B)for(const x of b.items){
+    const m=meterById(x.it.kind==='wwsplit'?x.it.energy:(x.it.terms[0]||{}).meterId);if(!m)continue;
+    const k=catOf(m)+'|'+m.unit;(groups[k]||(groups[k]={cat:catOf(m),unit:m.unit,items:[]})).items.push({x,b});
+  }
+  for(const g of Object.values(groups)){
+    const used=new Set(g.items.flatMap(({x})=>x.it.kind==='wwsplit'?[x.it.energy]:x.it.terms.map(t=>t.meterId)));
+    const tops=meters.filter(m=>catOf(m)===g.cat&&m.unit===g.unit&&!par[m.id]&&(used.has(m.id)||series(m.id).length));
+    const tm=tops.map(m=>monthly(m.id));
+    const ms=months.filter(ym=>tm.every(o=>o[ym])&&g.items.every(({x})=>x.mo[ym]));
+    const unused=tops.filter(m=>!used.has(m.id)&&!meters.some(c=>par[c.id]===m.id));
+    if(!ms.length){out.push({l:'info',t:`${g.cat}: keine Monate ${year}, in denen alle beteiligten Zähler Werte haben – Kontrollsumme nicht möglich.`});continue;}
+    const sTop=ms.reduce((a,ym)=>a+tm.reduce((s,o)=>s+o[ym].v,0),0);
+    const sPart=ms.reduce((a,ym)=>a+g.items.reduce((s,{x})=>s+x.mo[ym].v,0),0);
+    const d=sPart-sTop,rel=sTop?Math.abs(d)/Math.abs(sTop):(Math.abs(d)>0?1:0),ok=rel<0.005;
+    out.push({l:ok?'ok':'warn',t:`${g.cat}: Summe aller Parteien ${fmtV(sPart)} ${g.unit} ${ok?'=':'≠'} ${tops.map(m=>shortN(m)).join(' + ')} ${fmtV(sTop)} ${g.unit} (${ms.length} Monat${ms.length===1?'':'e'})`+(ok?'':` – ${d>0?'doppelt verteilt':'nicht verteilt'}: ${fmtV(Math.abs(d))} ${g.unit} (${fmt(rel*100,1)} %). Posten prüfen.`)+(unused.length?` Nicht in der Abrechnung: ${unused.map(m=>shortN(m)).join(', ')}.`:'')});
+  }
+  for(const b of B)for(const x of b.items){
+    const neg=b.months.filter(ym=>x.mo[ym]&&x.mo[ym].v<-1e-9);
+    if(neg.length)out.push({l:'warn',t:`${b.p.name} · ${x.it.label}: negativer Verbrauch in ${ranges(neg)} – meist liegen die Ablesungen der Zähler unterschiedlich weit auseinander oder ein Stand ist falsch.`});
+    const miss=b.months.filter((ym,i)=>!x.mo[ym]&&i<lastAny&&i>=firstAny);
+    if(miss.length&&x.v!=null)out.push({l:'info',t:`${b.p.name} · ${x.it.label}: ${ranges(miss)} nicht berechenbar (nicht alle nötigen Zähler haben Werte) – fehlt in Kosten und Kontrollsumme.`});
+    if(x.v!=null&&x.days<maxDays*0.9)out.push({l:'warn',t:`${b.p.name} · ${x.it.label}: nur ${x.days} Tag${x.days===1?'':'e'} erfasst (andere Posten ${maxDays} Tage) – Wert ist nicht mit den anderen vergleichbar, meist fehlen frühere Stände eines Zählers.`});
+    if(x.price==null&&!x.self)out.push({l:'warn',t:`${b.p.name} · ${x.it.label}: Preis fehlt.`});
+  }
+  // Warmwasser-Schätzung
+  const seen=new Set();
+  for(const b of B)for(const x of b.items){
+    if(x.it.kind!=='wwsplit'||x.it.side==='other'||seen.has(x.it.energy))continue;seen.add(x.it.energy);
+    const ms=b.months.filter(ym=>x.mo[ym]&&!x.mo[ym].measured);
+    if(!ms.length)continue;
+    const ws=ms.reduce((a,ym)=>a+x.mo[ym].ws,0),cs=ms.reduce((a,ym)=>a+(x.mo[ym].cs||0),0),p=ws+cs>0?ws/(ws+cs):null;
+    const sh=x.v!=null&&x.it._share!=null?x.it._share:null;
+    let t=`Warmwasserbereitung: ${ms.length} Monat${ms.length===1?'':'e'} geschätzt (kein Zähler in der Zuleitung). ${b.p.name} bekommt ${sh!=null?fmt(sh*100,1)+' %':'–'}, die andere Partei ${sh!=null?fmt((1-sh)*100,1)+' %':'–'}.`;
+    if(typeof x.it.ratio==='number')t+=` Fester Warmwasseranteil der anderen Partei: ${fmt(x.it.ratio,0)} %.`;
+    else if(p!=null){t+=` Angenommen wird derselbe Warmwasseranteil wie bei ${b.p.name}: ${fmt(p*100,0)} % des Wassers.`;
+      if(p>0.6||p<0.15){out.push({l:'warn',t:t+` Üblich sind etwa 25–45 %. Ist der Kaltwasserzähler richtig erfasst (läuft dort z. B. auch das WC)? Sonst unter „Bearbeiten“ einen festen Anteil eintragen oder den Zähler in der Zuleitung zur Warmwasserbereitung nachrüsten.`});continue;}}
+    out.push({l:'info',t});
+  }
+  return out;
+}
 /* Übersicht: Posten (Zeilen) × Parteien (Spalten) – Verbrauch groß, Kosten klein */
 function billingOverview(B){
   const labels=[];for(const b of B)for(const x of b.items){const l=x.it.label||'Posten';if(!labels.includes(l))labels.push(l);}
@@ -885,6 +961,12 @@ function billingView(selY,ys){
   let h=`<div class="panel"><h2>🧾 Abrechnung ${esc(year||'')}</h2>${selY==='alle'?'<div class="mut" style="font-size:13px;margin-bottom:6px">Jahr oben wählen – gezeigt wird '+esc(year||'')+'.</div>':''}`;
   h+='<div class="tw">'+billingOverview(B)+'</div>';
   h+=`<div class="mut" style="font-size:12px;margin-top:8px">~ = nicht alle Monate vollständig erfasst · Kosten ohne Grundgebühren</div></div>`;
+  const ck=year?billingChecks(year,B):[];
+  if(ck.length){
+    const ic={ok:'✅',warn:'⚠️',info:'ℹ️'},nw=ck.filter(c=>c.l==='warn').length;
+    h+=`<div class="panel"><details class="det" ${nw?'open':''}><summary>🔎 Plausibilität ${esc(year)} ${nw?'<span class="warn">– '+nw+' Hinweis'+(nw>1?'e':'')+'</span>':'<span class="mut">– alles stimmig</span>'}</summary>`+
+      ck.sort((a,b)=>({warn:0,ok:1,info:2})[a.l]-({warn:0,ok:1,info:2})[b.l]).map(c=>`<div style="display:flex;gap:8px;font-size:14px;margin:8px 0"><span>${ic[c.l]}</span><span>${esc(c.t)}</span></div>`).join('')+'</details></div>';
+  }
   const at=year?advanceTable(year,B):'';
   h+=`<div class="panel"><h2>💶 Abschläge ${esc(year||'')}</h2>`+(at?'<div class="tw">'+at+'</div><div class="mut" style="font-size:12px;margin-top:8px">Verglichen werden die Monate, für die Zählerstände vorliegen. Hochrechnung: fehlende Monate wie im Vorjahr, sonst Durchschnitt. Vorschlag = Hochrechnung ÷ 12, aufgerundet.</div>':'<div class="mut" style="font-size:14px">Trage unter „⚙️ Parteien und Posten bearbeiten“ bei jeder Partei den monatlichen Abschlag ein (optional auch Fixkosten pro Jahr, z. B. Anteil an Grundgebühren).</div>')+'</div>';
   h+=`<div class="panel"><h2>Details</h2><div class="chips">${B.map(b=>`<button class="chip ${selParty===b.p.id?'on':''}" data-party="${b.p.id}">👤 ${esc(b.p.name||'Partei')}</button>`).join('')}</div>`;
@@ -932,6 +1014,7 @@ function billingDialog(){
           const f=(k,l)=>`<div class="row2" style="margin-top:6px;align-items:center"><span class="mut" style="flex:0 0 120px;font-size:13px">${l}</span><select data-wf="${pi}.${ii}.${k}" style="flex:3">${opts(it[k])}</select></div>`;
           h+=f('energy','Wärmezähler Warmwasser')+f('warm','Warmwasser (gemessen)')+f('cold','Kaltwasser (gemessen)')+f('main','Hauptwasserzähler');
           h+=`<div class="row2" style="margin-top:6px;align-items:center"><span class="mut" style="flex:0 0 120px;font-size:13px">Warmwasser gesamt (Zuleitung WWB)</span><select data-wf="${pi}.${ii}.total" style="flex:3"><option value="">– noch keiner (schätzen) –</option>${opts(it.total)}</select></div>`;
+          h+=`<div class="row2" style="margin-top:6px;align-items:center"><span class="mut" style="flex:0 0 120px;font-size:13px">Warmwasseranteil der anderen Partei</span><input type="text" inputmode="decimal" data-wr="${pi}.${ii}" value="${typeof it.ratio==='number'?esc(String(it.ratio).replace('.',',')):''}" placeholder="% – leer = wie gemessene Partei" style="flex:3"></div><div class="mut" style="font-size:12px;margin-top:2px">Nur für die Schätzung ohne Zähler in der Zuleitung. Bei beiden Parteien gleich eintragen.</div>`;
           h+=`<div class="row2" style="margin-top:6px"><select data-wside="${pi}.${ii}" style="flex:1"><option value="own" ${it.side!=='other'?'selected':''}>Diese Partei hat die gemessenen Wasserzähler</option><option value="other" ${it.side==='other'?'selected':''}>Diese Partei ist der Rest (ohne eigene Zähler)</option></select></div></div>`;
           return;
         }
@@ -954,6 +1037,7 @@ function billingDialog(){
     document.querySelectorAll('[data-inc]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.inc);if(e.checked)B.parties[p].items[i].noCost=true;else delete B.parties[p].items[i].noCost;});
     document.querySelectorAll('[data-ik]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.ik);const x=B.parties[p].items[i];if(e.value==='wwsplit'){x.kind='wwsplit';x.side=x.side||'own';for(const k of ['energy','warm','cold','main'])x[k]=x[k]||meters[0].id;}else{delete x.kind;if(!x.terms.length)x.terms.push({meterId:meters[0].id,sign:1,share:100});}draw();});
     document.querySelectorAll('[data-wf]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.wf);const k=e.dataset.wf.split('.')[2];if(e.value)B.parties[p].items[i][k]=e.value;else delete B.parties[p].items[i][k];});
+    document.querySelectorAll('[data-wr]').forEach(e=>e.oninput=()=>{const [p,i]=at(e.dataset.wr);const v=parseNum(e.value);if(e.value.trim()===''||v==null||!(v>0&&v<=100))delete B.parties[p].items[i].ratio;else B.parties[p].items[i].ratio=v;});
     document.querySelectorAll('[data-wside]').forEach(e=>e.onchange=()=>{const [p,i]=at(e.dataset.wside);B.parties[p].items[i].side=e.value;});
     document.querySelectorAll('[data-ts]').forEach(e=>e.onchange=()=>{const [p,i,t]=at(e.dataset.ts);B.parties[p].items[i].terms[t].sign=+e.value;});
     document.querySelectorAll('[data-tm]').forEach(e=>e.onchange=()=>{const [p,i,t]=at(e.dataset.tm);B.parties[p].items[i].terms[t].meterId=e.value;});
