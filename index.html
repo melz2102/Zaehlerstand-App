@@ -943,11 +943,23 @@ function wwSplitMonthly(it,cache){
   }
   return out;
 }
+/* Warmwasser-Aufteilung braucht beide Seiten: fehlt die Gegenseite bei der anderen Partei, wird sie ergänzt (sonst wäre ihr Anteil niemandem berechnet) */
+function partyItemsWW(parties){
+  const out=new Map(parties.map(p=>[p,[...(p.items||[])]]));
+  const ww=parties.flatMap(p=>(p.items||[]).filter(i=>i.kind==='wwsplit').map(i=>({p,i})));
+  for(const e of [...new Set(ww.map(x=>x.i.energy))]){
+    const xs=ww.filter(x=>x.i.energy===e);if(xs.length!==1)continue;
+    const rest=parties.filter(p=>p!==xs[0].p);if(rest.length!==1)continue;
+    const src=xs[0].i;out.get(rest[0]).push({...src,id:'_ww_'+src.id,side:src.side==='other'?'own':'other',price:src.price,_auto:true});
+  }
+  return out;
+}
 function billingCalc(year){
   const cache={},months=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`);
   const hp=heatPrice(year),parties=(billing&&billing.parties)||[];
   // Anteile an der Warmwasserbereitung (für den Strom der WWB-Pumpe)
-  const wwShare={};{let tot=0;for(const p of parties){let v=0;for(const it of p.items.filter(i=>i.kind==='wwsplit')){const mo=itemMonthly(it,cache);for(const ym of months)if(mo[ym])v+=mo[ym].v;}wwShare[p.id]=v;tot+=v;}
+  const PI=partyItemsWW(parties);
+  const wwShare={};{let tot=0;for(const p of parties){let v=0;for(const it of PI.get(p).filter(i=>i.kind==='wwsplit')){const mo=itemMonthly(it,cache);for(const ym of months)if(mo[ym])v+=mo[ym].v;}wwShare[p.id]=v;tot+=v;}
     for(const id in wwShare)wwShare[id]=tot>0?wwShare[id]/tot:1/Math.max(1,parties.length);}
   // Grundanteil der Wärme: fester Schlüssel je Partei (leer bei allen = gleich verteilt)
   let keys=null;
@@ -961,7 +973,7 @@ function billingCalc(year){
     const pr=billing&&billing.heat&&billing.heat.elec&&typeof billing.heat.elec.price==='number'?billing.heat.elec.price:undefined;
     const ownY=elecYearOf(year).filter(e=>(e.to===p.id||e.to==='ww')&&elecKwh(e)>0).map(e=>{const f=e.to==='ww'?wwShare[p.id]:1;
       return {id:'_ey_'+e.id,label:(e.name||'Heizungsstrom')+(e.to==='ww'?` (${fmt(f*100,0)} % Warmwasser)`:''),kind:'fixkwh',kwh:elecKwh(e)*f,year:String(year),terms:[],...(pr!=null?{price:pr}:{})};}).filter(x=>x.kwh>0);
-    const base0=[...p.items,...own,...ownY];
+    const base0=[...PI.get(p),...own,...ownY];
     const its=keys&&keys[pi]>0?[...base0,{id:'_wbase',label:`Wärme Grundanteil`,kind:'heatbase',main:hp.H.main,base:hp.base,share:keys[pi],terms:[]}]:base0;
     const items=its.map(it=>{
       const mo=itemMonthly(it,cache);let v=0,n=0,part=false,days=0;
@@ -1010,7 +1022,7 @@ function advanceCalc(year,B){
       const have=b.months.filter(ym=>x.mo[ym]);
       const avg=have.length?have.reduce((a,ym)=>a+x.mo[ym].v,0)/have.length:0;
       b.months.forEach((ym,i)=>{
-        if(x.mo[ym]){const c=x.mo[ym].v*x.price;costByM[i]=(costByM[i]||0)+c;costData+=c;if(x.it.kind!=='fixkwh'&&x.it.kind!=='heatbase')lastData=Math.max(lastData,i+1);}
+        if(x.mo[ym]){const c=x.mo[ym].v*x.price;costByM[i]=(costByM[i]||0)+c;costData+=c;if(x.it.kind!=='fixkwh'&&x.it.kind!=='heatbase'&&!x.mo[ym].part)lastData=Math.max(lastData,i+1);} // nur vollständig erfasste Monate vergleichen
         else{const py=prevMo[prev+ym.slice(4)];forecastAdd+=(py?py.v:avg)*x.price;}
       });
     }
