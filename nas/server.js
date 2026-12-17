@@ -267,12 +267,14 @@ function numberTokens(lines, sv) {
   const blocks = [];
   for (const l of lines) {
     const t = String(l.text).replace(/(?<=\d)[Oo](?=\d|\b)/g, '0').replace(/(?<=\b|\d)[Oo](?=\d)/g, '0');
-    const groups = t.match(/\d+(?:[ .,]\d+)*/g) || [];
-    for (const g of groups) {
+    for (const mm of t.matchAll(/\d+(?:[ .,]\d+)*/g)) {
+      const g = mm[0];
       const digits = g.replace(/\D/g, '');
       if (digits.length < 3) { blocks.push(null); continue; }
       if (sv && sv.length >= 6 && (digits.includes(sv) || sv.includes(digits) && digits.length >= 6)) { blocks.push(null); continue; }
-      toks.push({ digits, sep: /[.,]/.test(g) ? g : null });
+      // Einheit direkt dahinter (m³, kWh …, aber nicht m³/h = Durchfluss) -> sehr wahrscheinlich das Zählwerk
+      const unit = /^\s?(m³|m3|m|kwh|mwh|wh|gj)(?![a-z0-9\/]|\s*\/)/i.test(t.slice(mm.index + g.length));
+      toks.push({ digits, sep: /[.,]/.test(g) ? g : null, unit });
       blocks.push(digits);
     }
   }
@@ -283,7 +285,11 @@ function plausibleWindow(d, meterId, date) {
   const rs = d.readings.filter(r => r.meterId === meterId && typeof r.value === 'number' && !r.reset).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const before = rs.filter(r => r.date <= date), after = rs.filter(r => r.date > date);
   const P = before[before.length - 1], N = after[0];
-  if (!P) return null;
+  if (!P) {
+    // Foto älter als die erste Ablesung: nur nach oben begrenzt (späterer Stand), deshalb strenger auswählen (siehe pickValue)
+    if (!N) return null;
+    return { lower: 0, upper: N.value, expected: N.value, dec: Math.max(0, ...rs.slice(0, 6).map(r => decimalsOf(r.value))), back: true };
+  }
   const days = Math.max(1, (Date.parse(date) - Date.parse(P.date)) / 864e5);
   // Verbrauch pro Tag: zuletzt (für den erwarteten Wert) und der höchste im letzten Jahr (Heizung im Winter!) für die Obergrenze
   let rate = 0, rmax = 0, last = P;
@@ -311,8 +317,14 @@ function pickValue(lines, meter, date, d) {
     for (let k = 0; k <= 3; k++) {
       const v = n / Math.pow(10, k);
       if (v < w.lower - 1e-9 || v > w.upper + 1e-9) continue;
-      cands.push({ v: Math.round(v * 1000) / 1000, k, len: t.digits.length, joined: !!t.joined });
+      cands.push({ v: Math.round(v * 1000) / 1000, k, len: t.digits.length, joined: !!t.joined, unit: !!t.unit });
     }
+  }
+  if (w.back) {
+    // ohne früheren Stand nur Zahlen mit Einheit direkt dahinter (z. B. "00154 m³"), längste zuerst; sonst das große Modell fragen
+    const u = cands.filter(c => c.unit && c.k === w.dec).sort((a, b) => b.len - a.len);
+    if (!u.length) return null;
+    return { value: u[0].v, unsure: true, note: 'Schnell gelesen (Texterkennung) – Foto vor der ersten Ablesung, bitte prüfen' };
   }
   if (!cands.length) return null;
   // bevorzugt: übliche Nachkommastellen dieses Zählers, dann nahe am erwarteten Stand, dann mehr Ziffern
