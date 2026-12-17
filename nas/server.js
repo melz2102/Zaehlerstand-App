@@ -108,7 +108,7 @@ function cleanBilling(b) {
   // Heizungsstrom je Jahr und Verbraucher (selbst angegeben oder aus Leistung × Laufzeit berechnet)
   if (Array.isArray(b.elecYear)) out.elecYear = b.elecYear.slice(0, 200).filter(e => e && isId(e.id) && /^\d{4}$/.test(String(e.year))).map(e => {
     const n = (v, hi) => (typeof v === 'number' && isFinite(v) && v >= 0 && v <= hi ? v : undefined);
-    return { id: e.id, year: String(e.year), name: txt(e.name, 60), kwh: n(e.kwh, 1e6), to: isId(e.to) ? e.to : 'all', w: n(e.w, 1e5), h: n(e.h, 24), days: n(e.days, 366) };
+    return { id: e.id, year: String(e.year), name: txt(e.name, 60), kwh: n(e.kwh, 1e6), to: isId(e.to) ? e.to : 'all', w: n(e.w, 1e5), h: n(e.h, 24), days: n(e.days, 366), auto: e.auto ? true : undefined };
   });
   return out;
 }
@@ -993,6 +993,9 @@ async function shellyTick() {
   shellyInfo.error = errs.length ? errs.join(' · ') : null;
   if (errs.length) console.warn('Shelly:', shellyInfo.error);
   if (errs.length === cfg.devices.length) { await saveState(); return; }
+  await saveShellyTotal(totalKwh);
+}
+async function saveShellyTotal(totalKwh) {
   await withLock(async () => {
     const d = await loadData();
     if (!d.meters.some(m => m.id === SHELLY_METER)) d.meters.push({ id: SHELLY_METER, name: 'Heizungsstrom (Shelly)', unit: 'kWh' });
@@ -1005,6 +1008,20 @@ async function shellyTick() {
   shellyInfo.kwh = totalKwh; shellyInfo.last = appState.shellyLast = Date.now();
   await saveState();
 }
+// Shelly in einem anderen Netz schickt seinen Zählerstand selbst (Skript auf dem Shelly, Schlüssel nur dafür)
+async function shellyPush(wh, dev) {
+  appState.pushDev = appState.pushDev || {};
+  if (typeof appState.shellyAccWh !== 'number') appState.shellyAccWh = 0;
+  const key = String(dev || 'shelly').slice(0, 60), last = appState.pushDev[key];
+  if (typeof last === 'number') appState.shellyAccWh += wh >= last ? wh - last : wh; // kleiner als zuvor = Shelly neu gestartet
+  appState.pushDev[key] = wh;
+  shellyInfo.error = null;
+  await saveShellyTotal(Math.round(appState.shellyAccWh) / 1000);
+}
+const pushKeyOk = k => {
+  const a = Buffer.from(String(appState.pushKey || '')), b = Buffer.from(String(k || ''));
+  return a.length >= 20 && a.length === b.length && crypto.timingSafeEqual(a, b);
+};
 
 const backupInfo = { enabled: !!BACKUP_DIR, last: appState.lastBackup || null, count: 0, error: null };
 
@@ -1191,6 +1208,14 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   try {
+    if (url.pathname === '/api/shelly-push' && req.method === 'POST') {
+      if (!pushKeyOk(url.searchParams.get('k') || req.headers['x-key'])) return send(res, 403, { error: 'Schlüssel ungültig' });
+      const p = JSON.parse((await readBody(req, 2048)) || '{}');
+      const wh = Number(p.wh);
+      if (!isFinite(wh) || wh < 0 || wh > 1e10) return send(res, 400, { error: 'wh fehlt' });
+      await shellyPush(wh, p.dev);
+      return send(res, 200, { ok: true });
+    }
     if (AUTH_ON) {
       // Schreibende Anfragen nur von der eigenen Seite (Schutz vor fremden Webseiten)
       const origin = req.headers.origin;
@@ -1331,6 +1356,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/sync') {
       const r = await applySync(JSON.parse(await readBody(req)));
       return send(res, 200, { ok: true, ...r });
+    }
+    if (url.pathname === '/api/shelly-key') {
+      if (req.method === 'POST' || !appState.pushKey) { appState.pushKey = crypto.randomBytes(18).toString('base64url'); await saveState(); }
+      const base = PUBLIC_URL || ((isHttps(req) ? 'https://' : 'http://') + ((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host));
+      return send(res, 200, { url: base.replace(/\/+$/, '') + '/api/shelly-push?k=' + appState.pushKey, last: shellyInfo.last, kwh: shellyInfo.kwh });
     }
     if (url.pathname === '/api/shelly-test' && req.method === 'GET') {
       try { const r = await shellyTotalWh(url.searchParams.get('host'), parseInt(url.searchParams.get('ch') || '0', 10) || 0); return send(res, 200, { ok: true, kwh: Math.round(r.wh) / 1000, model: r.model }); }
