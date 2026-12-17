@@ -88,6 +88,6 @@ Der Container `ocr` (python:3.12-slim, RapidOCR mit ONNX) liest Fotos in 1–5 S
 
 ## Heizungsstrom
 
-Im Reiter „🪵 Holz“ → „✏️ Einkäufe bearbeiten“ → „⚡ Heizungsstrom“: Strompreis eintragen und je Messpunkt (z. B. Shelly) einen Zähler anlegen. Die Stände (kWh aus der Shelly-App) trägst du wie alle anderen Zählerstände ein.
-Je Zähler wählbar: „gemeinsam“ (zählt zu den Wärmekosten und wird über den Wärmepreis verteilt) oder „nur Partei X“ (z. B. Heizkreispumpe Taubert – wird nur dieser Partei mit dem Strompreis berechnet).
-Fängt ein Shelly nach einem Neustart wieder bei 0 an: beim Eintrag „Zähler getauscht / neu gestartet“ ankreuzen.
+Im Reiter „🪵 Holz“ → „✏️ Einkäufe bearbeiten“ → „⚡ Heizungsstrom pro Jahr“: Strompreis und je Gerät den Jahresverbrauch in kWh eintragen. Ohne Messung Leistung (W) × Stunden pro Tag × Tage – die App rechnet die kWh aus.
+Je Gerät: „gemeinsam“ (zählt zu den Wärmekosten, wird über den Wärmepreis verteilt) oder „nur Partei X“ (z. B. Heizkreispumpe Taubert – nur diese Partei, mit dem Strompreis, gleichmäßig auf die Monate verteilt).
+Mit „Geräte von … übernehmen“ werden die Einträge des Vorjahres kopiert.
