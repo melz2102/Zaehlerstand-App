@@ -62,7 +62,8 @@ Mit `IMMICH_URL` und `IMMICH_API_KEY` fragt der Server Immich nach Fotos, deren 
 - Treffer werden mit den OCR-Texten von Immich nachgeprüft (höchstens ein Zeichen Abweichung), das Original geladen, gedreht und um die Seriennummer herum ausgeschnitten, dann wie gewohnt in die Warteschlange gestellt.
 - Schon erfasste Stände (Zähler + Tag ±1) werden übersprungen.
 - Gefundene Zählerfotos kommen in Immich in das Album `IMMICH_ALBUM` (Standard „Zähler“) und werden archiviert (`IMMICH_ARCHIVE`, „0“ = nicht).
-- API-Schlüssel mit den Rechten: asset.read, asset.download, asset.update, album.read, album.create, albumAsset.create (oder „Alle“).
+- API-Schlüssel mit den Rechten: asset.read, asset.view, asset.download, asset.update, album.read, album.create, albumAsset.create (oder „Alle“). Ohne asset.view lädt die App für die eigene Prüfung das Originalfoto (langsamer).
+- Immichs eigene Texterkennung übersieht Zählernummern oft (Standard: kleines Bild, Mindestsicherheit 0,8). Deshalb holt die App zusätzlich über die Bildsuche von Immich Fotos, die nach Zähler aussehen (`IMMICH_SMART`, Begriffe mit `|` getrennt; `IMMICH_SMART_MAX` Fotos je Begriff, Standard 300, „0“ = aus) und liest sie mit der eigenen Texterkennung (Container „ocr“, `OCR_URL` nötig). Jedes Foto wird nur einmal geprüft; der erste Durchlauf kann einige Stunden dauern. Bildschirmfotos (PNG) werden übersprungen.
 - Neue Fotos erscheinen erst, wenn Immich sie eingelesen und die Texterkennung durchlaufen hat.
 
 ## Erkennungswörter

@@ -459,6 +459,10 @@ const IMMICH_API_KEY = process.env.IMMICH_API_KEY || '';
 const IMMICH_ON = !!(IMMICH_URL && IMMICH_API_KEY);
 const IMMICH_ALBUM = process.env.IMMICH_ALBUM === undefined ? 'Zähler' : process.env.IMMICH_ALBUM;
 const IMMICH_ARCHIVE = process.env.IMMICH_ARCHIVE !== '0';
+// Zusätzlich über die Bildsuche von Immich (sieht aus wie ein Zähler) Kandidaten holen und mit der eigenen Texterkennung prüfen –
+// Immichs eigene Texterkennung übersieht Nummern oft. Nur mit OCR_URL. Je Suchbegriff höchstens IMMICH_SMART_MAX Fotos.
+const IMMICH_SMART = (process.env.IMMICH_SMART === undefined ? 'Zähler|Wasserzähler|Stromzähler|Wärmezähler mit Display|Gaszähler' : process.env.IMMICH_SMART).split('|').map(x => x.trim()).filter(Boolean);
+const IMMICH_SMART_MAX = Math.max(0, parseInt(process.env.IMMICH_SMART_MAX || '300', 10) || 0);
 const scan = { source: IMMICH_ON ? 'immich' : 'ordner', error: null, enabled: !!PHOTO_DIR || IMMICH_ON, running: false, total: 0, remaining: 0, checked: 0, hits: 0, dups: 0, errors: 0, lastRun: null, current: '' };
 let scanState = { done: {} };
 try { scanState = JSON.parse(fs.readFileSync(SCAN_FILE, 'utf8')); if (!scanState.done) scanState = { done: {} }; } catch (e) {}
@@ -769,6 +773,35 @@ async function immichFile(assetIds) {
     if (IMMICH_ARCHIVE) await immichApi('PUT', '/assets', { ids: assetIds, visibility: 'archive' });
   } catch (e) { console.warn('Immich Album/Archiv:', e.message); }
 }
+async function immichSearchSmart(query) {
+  const out = [];
+  for (let page = 1; out.length < IMMICH_SMART_MAX && page <= 20; page++) {
+    const res = await immichApi('POST', '/search/smart', { query, page, size: Math.min(100, IMMICH_SMART_MAX), takenAfter: PHOTO_SINCE + 'T00:00:00.000Z', withExif: true, type: 'IMAGE' });
+    const items = (res && res.assets && res.assets.items) || [];
+    out.push(...items);
+    if (!items.length || !(res.assets && res.assets.nextPage)) break;
+  }
+  return out.slice(0, IMMICH_SMART_MAX);
+}
+let immichThumbOk = null;
+// Foto aus Immich mit der eigenen Texterkennung lesen; Rückgabe im Format von Immichs OCR (x1..y4, 0–1)
+async function immichOwnOcr(id, tmps) {
+  let buf = null, orig = null;
+  if (immichThumbOk !== false) {
+    try { buf = await immichApi('GET', `/assets/${id}/thumbnail?size=preview`, null, true); immichThumbOk = true; }
+    catch (e) { if (e.status === 401 || e.status === 403) immichThumbOk = false; else throw e; } // Schlüssel ohne "asset.view": Original laden
+  }
+  if (!buf) {
+    orig = path.join(os.tmpdir(), 'zs-im-' + crypto.randomBytes(6).toString('hex')); tmps.push(orig);
+    await fsp.writeFile(orig, await immichApi('GET', `/assets/${id}/original`, null, true));
+    if (IM) { const j = orig + '.ocr.jpg'; tmps.push(j); await run(IM, [orig + '[0]', '-auto-orient', '-resize', '2000x2000>', '-quality', '90', j], 120000); buf = await fsp.readFile(j); }
+    else buf = await fsp.readFile(orig);
+  }
+  let lines;
+  try { lines = await ocrLines(buf.toString('base64')); }
+  catch (e) { const err = new Error('Texterkennung (Container „ocr“) nicht erreichbar – neuer Versuch beim nächsten Durchlauf'); err.ocrDown = true; throw err; }
+  return { orig, ocr: lines.map(l => { const [x0, y0, x1, y1] = l.box || [0, 0, 0, 0]; return { text: l.text, x1: x0, y1: y0, x2: x1, y2: y0, x3: x1, y3: y1, x4: x0, y4: y1 }; }) };
+}
 async function scanImmich() {
   if (!IMMICH_ON || scan.running) return;
   scan.running = true;
@@ -781,15 +814,30 @@ async function scanImmich() {
       for (const text of q.queries) {
         for (const a of await immichSearchOcr(text)) {
           if (a.type && a.type !== 'IMAGE') continue;
-          if (a.id in scanState.immich) continue;
+          if (a.id in scanState.immich && scanState.immich[a.id] !== 2) continue;
           const c = cands.get(a.id) || { a, meters: [] };
           if (!c.meters.some(x => x.m.id === m.id)) c.meters.push({ m, sv: q.sv });
           cands.set(a.id, c);
         }
       }
     }
+    const nOcr = cands.size;
+    let smartErr = null;
+    if (OCR_URL && IMMICH_SMART_MAX) {
+      for (const query of IMMICH_SMART) {
+        let list = [];
+        try { list = await immichSearchSmart(query); }
+        catch (e) { if (e.status === 401 || e.status === 403) throw e; smartErr = e.message; break; }
+        for (const a of list) {
+          if (a.type && a.type !== 'IMAGE') continue;
+          if ((a.id in scanState.immich && scanState.immich[a.id] !== 2) || cands.has(a.id)) continue;
+          cands.set(a.id, { a, meters: [], smart: true });
+        }
+      }
+      if (smartErr) console.warn('Immich-Bildsuche:', smartErr);
+    }
     scan.remaining = cands.size; scan.total = Object.keys(scanState.immich).length + cands.size; scan.error = null;
-    if (cands.size) console.log(`[${new Date().toLocaleString('de-DE')}] Immich: ${cands.size} neue Fotos mit Zählernummer (ab ${PHOTO_SINCE})`);
+    if (cands.size) console.log(`[${new Date().toLocaleString('de-DE')}] Immich: ${nOcr} neue Fotos mit Zählernummer, ${cands.size - nOcr} weitere aus der Bildsuche zum Prüfen (ab ${PHOTO_SINCE})`);
     const toFile = [];
     for (const [id, c] of cands) {
       scan.current = c.a.originalFileName || id;
@@ -798,7 +846,11 @@ async function scanImmich() {
       try {
         const date = assetDate(c.a);
         if (!date || date < PHOTO_SINCE) { scanState.immich[id] = 0; scan.remaining--; continue; }
-        const ocr = (await immichApi('GET', `/assets/${id}/ocr`)) || [];
+        // Bildschirmfotos (z. B. von dieser App mit den Zählernummern) sind keine Zählerfotos
+        if (/\.png$/i.test(c.a.originalFileName || '') || /screenshot|bildschirmfoto/i.test(c.a.originalFileName || '') || c.a.originalMimeType === 'image/png') { scanState.immich[id] = 0; scan.remaining--; continue; }
+        let ocr, origFile = null;
+        if (c.smart) ({ ocr, orig: origFile } = await immichOwnOcr(id, tmps));
+        else ocr = (await immichApi('GET', `/assets/${id}/ocr`)) || [];
         const d = await loadData();
         // Immich sucht unscharf: selbst nachprüfen (Seriennummer oder Erkennungswort, höchstens ein Zeichen Abweichung)
         const nb = o => { const xs = [o.x1, o.x2, o.x3, o.x4], ys = [o.y1, o.y2, o.y3, o.y4]; const x0 = Math.min(...xs), y0 = Math.min(...ys); return { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 }; };
@@ -809,8 +861,11 @@ async function scanImmich() {
           const sh = serialHits.filter(fresh), kh = kwHits.filter(fresh);
           if (!sh.length && !kh.length) { state = 3; scan.dups++; }
           else {
-            const orig = path.join(os.tmpdir(), 'zs-im-' + crypto.randomBytes(6).toString('hex')); tmps.push(orig);
-            await fsp.writeFile(orig, await immichApi('GET', `/assets/${id}/original`, null, true));
+            let orig = origFile;
+            if (!orig) {
+              orig = path.join(os.tmpdir(), 'zs-im-' + crypto.randomBytes(6).toString('hex')); tmps.push(orig);
+              await fsp.writeFile(orig, await immichApi('GET', `/assets/${id}/original`, null, true));
+            }
             let work = orig;
             if (IM) {
               work = orig + '.jpg'; tmps.push(work);
@@ -826,11 +881,13 @@ async function scanImmich() {
           }
         }
         scanState.immich[id] = state; scan.checked++;
+        if (scan.checked % 25 === 0) { await immichFile(toFile.splice(0)); await saveScan(); } // Zwischenstand sichern (erster Lauf kann Stunden dauern)
         // dasselbe Foto nicht noch einmal über den Ordner prüfen
         if (c.a.originalFileName) for (const k of Object.keys(scanState.done)) if (k.endsWith(c.a.originalFileName)) scanState.done[k] = state;
       } catch (e) {
         console.warn('Immich-Foto', id, e.message);
         if (e.status === 401 || e.status === 403) { scan.error = 'Immich lehnt den API-Schlüssel ab (fehlende Berechtigung?)'; break; }
+        if (e.ocrDown) { scan.error = e.message; break; } // Foto nicht als geprüft merken
         scanState.immich[id] = 2; scan.errors++;
       } finally { for (const t of tmps) fsp.unlink(t).catch(() => {}); }
       scan.remaining--;
