@@ -88,11 +88,12 @@ function cleanBilling(b) {
   if (h && typeof h === 'object' && isId(h.main)) {
     const num = (v, lo, hi) => (typeof v === 'number' && isFinite(v) && v >= lo && v <= hi ? v : undefined);
     out.heat = { main: h.main, gasMeter: isId(h.gasMeter) ? h.gasMeter : undefined, gasPrice: num(h.gasPrice, 0, 100), gasKwh: num(h.gasKwh, 1, 20),
-      kwhPerSrm: num(h.kwhPerSrm, 100, 5000), base: num(h.base, 0, 100) };
+      kwhPerSrm: num(h.kwhPerSrm, 100, 5000), kwhBuche: num(h.kwhBuche, 100, 5000), kwhFichte: num(h.kwhFichte, 100, 5000), base: num(h.base, 0, 100) };
   }
   if (Array.isArray(b.fuel)) out.fuel = b.fuel.slice(0, 300).filter(f => f && isId(f.id)).map(f => ({
     id: f.id, date: /^\d{4}-\d\d-\d\d$/.test(f.date) ? f.date : undefined, year: /^\d{4}$/.test(String(f.year)) ? String(f.year) : undefined,
     srm: typeof f.srm === 'number' && f.srm >= 0 && f.srm < 1e5 ? f.srm : undefined, cost: money(f.cost), note: txt(f.note, 80),
+    wood: ['buche', 'fichte'].includes(f.wood) ? f.wood : undefined, // Holzart (leer = gemischt)
   }));
   return out;
 }
