@@ -1015,6 +1015,18 @@ async function shellyPush(wh, dev) {
   const key = String(dev || 'shelly').slice(0, 60), last = appState.pushDev[key];
   if (typeof last === 'number') appState.shellyAccWh += wh >= last ? wh - last : wh; // kleiner als zuvor = Shelly neu gestartet
   appState.pushDev[key] = wh;
+  // Zählerstand des Shelly übernehmen (nicht bei 0 anfangen), damit die App dieselbe Zahl zeigt wie die Shelly-App.
+  // Bereits gespeicherte Stände werden um denselben Betrag verschoben, damit kein Verbrauchssprung entsteht.
+  if (!appState.shellyBased) {
+    const offWh = wh - appState.shellyAccWh;
+    appState.shellyAccWh = wh; appState.shellyBased = true;
+    if (offWh) await withLock(async () => {
+      const d = await loadData(); let n = 0;
+      for (const r of d.readings) if (r.meterId === SHELLY_METER) { r.value = Math.round((r.value + offWh / 1000) * 1000) / 1000; n++; }
+      if (n) await saveData(d);
+    });
+    if (appState.shellyLatest) appState.shellyLatest.kwh = Math.round(wh) / 1000;
+  }
   shellyInfo.error = null;
   const kwh = Math.round(appState.shellyAccWh) / 1000, ym = ymdLocal().slice(0, 7);
   appState.shellyLatest = { kwh, at: Date.now() };
