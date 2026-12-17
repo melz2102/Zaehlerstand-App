@@ -488,7 +488,7 @@ async function nextInQueue(){
   if(!queue.length){closeLayer();render();return;}
   const item=queue[0];
   if(item.synthetic){
-    form({photo:item.photo,date:item.date,meterId:item.meterId,value:item.value,note:item.note,recognized:true,aiMsg:item.aiMsg,jobId:item.jobId,lastOfJob:item.lastOfJob,progress:item.progress||'Weiterer Zähler auf demselben Foto'});
+    form({photo:item.photo,hasFull:item.hasFull,date:item.date,meterId:item.meterId,value:item.value,note:item.note,recognized:true,aiMsg:item.aiMsg,jobId:item.jobId,lastOfJob:item.lastOfJob,progress:item.progress||'Weiterer Zähler auf demselben Foto'});
     return;
   }
   let dataUrl=null;
@@ -545,10 +545,12 @@ async function reviewJobs(){
   const items=[];
   for(const j of ready){
     let full;try{const r=await fetch('api/jobs/'+j.id,{cache:'no-store'});if(!r.ok)continue;full=await r.json();}catch(e){continue;}
-    const rs=full.status==='done'?(full.readings||[]):[];
+    // Zähler schon über die Nummer bekannt (Foto-Suche): auch ohne erkannten Stand vorauswählen
+    const rs=(full.status==='done'?(full.readings||[]):[]).map(x=>x&&!x.meterId&&full.meter?{...x,meterId:full.meter,note:/seriennummer/i.test(x.note||'')?'Stand bitte vom Foto ablesen':x.note}:x);
+    if(!rs.length&&full.meter)rs.push({meterId:full.meter,value:null});
     const list=rs.filter(x=>x&&x.value!=null);
     const arr=list.length?list:[{meterId:rs[0]&&rs[0].meterId,serial:rs[0]&&rs[0].serial,value:null,unsure:true,note:full.status==='error'?'Erkennung fehlgeschlagen: '+full.error:((rs[0]&&rs[0].note)||'nichts erkannt')}];
-    arr.forEach((x,i)=>items.push({synthetic:true,photo:full.image,date:full.date,meterId:x.meterId&&meterById(x.meterId)?x.meterId:null,value:x.value,note:x.unsure?'unsicher: '+(x.note||'Ziffern prüfen'):'',aiMsg:aiMessage(x),jobId:full.id,lastOfJob:i===arr.length-1}));
+    arr.forEach((x,i)=>items.push({synthetic:true,photo:full.image,hasFull:!!full.hasFull,date:full.date,meterId:x.meterId&&meterById(x.meterId)?x.meterId:null,value:x.value,note:x.unsure?'unsicher: '+(x.note||'Ziffern prüfen'):'',aiMsg:aiMessage(x),jobId:full.id,lastOfJob:i===arr.length-1}));
   }
   items.forEach((it,i)=>it.progress=`Prüfung ${i+1} von ${items.length}`);
   queue=items;nextInQueue();
@@ -602,6 +604,7 @@ function form(o){
   layer(`<h3>${edit?'Eintrag bearbeiten':'Zählerstand erfassen'}</h3>
     ${o.progress?`<div class="prog">${o.progress}</div>`:''}
     ${o.photo?`<img class="photo" id="fp" src="${o.photo}" alt="Zählerfoto">`:''}
+    ${o.photo&&o.jobId&&o.hasFull?`<div class="row2" style="margin-top:4px"><button class="btn sm" id="ffull" type="button">🔍 Ganzes Foto zeigen</button></div>`:''}
     ${!edit&&o.photo?`<div class="ai" id="fai">${o.recognized?(o.aiMsg||'🤖 Automatisch erkannt – bitte prüfen.'):(localMode||aiKey)?'⏳ Foto wird erkannt … (kann je nach Rechner bis zu ein, zwei Minuten dauern)':'💡 Tipp: Unter „Daten“ → „Automatische Erkennung“ einen API-Schlüssel eintragen, dann werden Zählernummer und Stand automatisch erkannt.'}</div>`:''}
     <label>Zähler</label><select id="fm">${opts}</select>
     <label>Zählerstand (wie auf dem Foto)</label><input type="text" id="fv" inputmode="decimal" placeholder="z. B. 12345,6" value="${o.value!=null?String(o.value).replace('.',','):''}" autocomplete="off">
@@ -614,6 +617,16 @@ function form(o){
       ${o.jobId?'<button class="btn danger" id="fdrop">Foto verwerfen</button>':''}
       <button class="btn" id="fc">${queue.length||edit?'Abbrechen':'Schließen'}</button>
     </div>`);
+  if($('#ffull')){
+    let full=null,showFull=false;
+    $('#ffull').onclick=async()=>{
+      const b=$('#ffull'),img=$('#fp');
+      if(!full){b.disabled=true;b.textContent='⏳ Lade ganzes Foto …';
+        try{const r=await fetch('api/jobs/'+o.jobId+'/foto',{cache:'no-store'});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);full=j.image;}
+        catch(e){b.textContent='Ganzes Foto nicht verfügbar';return;}finally{b.disabled=false;}}
+      showFull=!showFull;img.src=showFull?full:o.photo;b.textContent=showFull?'↩ Ausschnitt zeigen':'🔍 Ganzes Foto zeigen';
+    };
+  }
   if(!edit&&o.photo&&!o.recognized&&(localMode||aiKey)){
     recognize(o.photo).then(res=>{
       if(tok!==formTok||!$('#fai'))return;
