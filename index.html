@@ -812,7 +812,15 @@ function heatPrice(year){
   const price=ok&&cost>0&&heat>0?cost/heat:null;
   return {year,H,fuel,byWood,wood,srm,elKwh,elCost,elEst:Math.round(elEst*10)/10,gasM3,gasCost,gasMonths,cost,heat,measured,est:Math.round(est*10)/10,price,base,cPrice:price!=null?price*(1-base):null,eta:ok&&srm>0&&fuelKwh>0&&heat>0?heat/fuelKwh:null,fuelKwh};
 }
-const elecKwh=e=>typeof e.w==='number'&&typeof e.h==='number'?e.w*e.h*(typeof e.days==='number'?e.days:365)/1000:(typeof e.kwh==='number'?e.kwh:0);
+/* Gesamtwert automatisch vom Shelly (Zähler m-heizstrom): Jahresverbrauch, fehlende Monate als Durchschnitt hochgerechnet */
+function shellyYear(y){
+  const M=meterById('m-heizstrom')?monthly('m-heizstrom'):null;if(!M)return {kwh:0,measured:0,months:0,est:12};
+  const ms=Array.from({length:12},(_,i)=>`${y}-${String(i+1).padStart(2,'0')}`),hv=ms.filter(ym=>M[ym]);
+  let measured=0,days=0;for(const ym of hv){measured+=M[ym].v;days+=M[ym].days;}
+  const yd=ms.reduce((a,ym)=>a+dim(ym),0);
+  return {kwh:days>0?measured*yd/days:0,measured,days,est:Math.round((yd-days)/30.4*10)/10};
+}
+const elecKwh=e=>e.to==='total'&&e.auto?shellyYear(e.year).kwh:typeof e.w==='number'&&typeof e.h==='number'?e.w*e.h*(typeof e.days==='number'?e.days:365)/1000:(typeof e.kwh==='number'?e.kwh:0);
 /* Heizungsstrom: Gesamtwert (Shelly) minus herausgerechnete Geräte (WWB-Pumpe → Warmwasser-Aufteilung, Heizkreispumpe → eine Partei) = gemeinsam */
 const elecCommon=y=>{const ey=elecYearOf(y),tot=ey.filter(e=>e.to==='total').reduce((a,e)=>a+elecKwh(e),0),ded=ey.filter(e=>e.to!=='total'&&e.to!=='all').reduce((a,e)=>a+elecKwh(e),0);
   return (tot>0?Math.max(0,tot-ded):0)+ey.filter(e=>e.to==='all').reduce((a,e)=>a+elecKwh(e),0);};
@@ -824,6 +832,7 @@ const isGasHeatItem=it=>{const g=billing&&billing.heat&&billing.heat.gasMeter;re
 /* Unterzähler aus der Abrechnung ableiten: Posten „+ A − B − C“ (je 100 %) => B und C liegen hinter A */
 function meterParents(){
   const par={};
+  if(meterById('m-heizstrom')){const dz=(billing&&billing.heat&&billing.heat.elec&&billing.heat.elec.inMeter)||(meters.find(m=>serialOf(m.name)==='62285253')||{}).id;if(dz)par['m-heizstrom']=dz;}
   const ec=elecCfg(billing&&billing.heat);if(ec&&ec.inMeter)for(const x of ec.meters||[])if(meterById(x.meterId)&&x.meterId!==ec.inMeter)par[x.meterId]=ec.inMeter;
   for(const p of (billing&&billing.parties)||[])for(const it of p.items||[]){
     if(it.kind==='wwsplit'||!it.terms)continue;
@@ -1166,7 +1175,7 @@ function woodDialog(addNew){
   let B={heat:billing&&billing.heat?JSON.parse(JSON.stringify(billing.heat)):undefined,fuel:JSON.parse(JSON.stringify((billing&&billing.fuel)||[]))};
   if(!B.heat){const g=meters.find(m=>serialOf(m.name)==='16015427')||meters.find(m=>catOf(m)==='Wärme');const gm=meters.find(m=>catOf(m)==='Gas');if(g)B.heat={main:g.id,gasMeter:gm?gm.id:undefined,kwhPerSrm:1250};}
   if(addNew){const d=today();B.fuel.push({id:uid(),date:d,year:d.slice(0,4)});}
-  let adv=false,shOpen=false,elY=String(new Date().getFullYear());
+  let adv=false,shOpen=false,pushOpen=false,elY=String(new Date().getFullYear());
   B.elecYear=JSON.parse(JSON.stringify((billing&&billing.elecYear)||[]));
   const extraY=[];
   const dy=f=>+(f.date||today()).slice(0,4),stock=f=>+fuelYear(f)>dy(f);
@@ -1195,9 +1204,9 @@ function woodDialog(addNew){
       if(!ys.includes(elY))elY=ys[0];
       const v=x=>typeof x==='number'?esc(String(x).replace('.',',')):'';
       // Jahr ohne Einträge: Gesamtwert + WWB-Pumpe + Heizkreispumpe Taubert vorbereiten
-      if(!B.elecYear.some(e=>e.year===elY)){
-        const py=[...new Set(B.elecYear.map(e=>e.year))].filter(y=>y<elY).sort().pop();
-        B.elecYear.push({id:uid(),year:elY,name:'Heizung gesamt (Shelly)',to:'total'});
+      if(!B.elecYear.some(e=>e.year===elY&&e.to==='total'))B.elecYear.push({id:uid(),year:elY,name:'Heizung gesamt (Shelly)',to:'total'});
+      if(!B.elecYear.some(e=>e.year===elY&&e.to!=='total')){
+        const py=[...new Set(B.elecYear.filter(e=>e.to!=='total').map(e=>e.year))].filter(y=>y<elY).sort().pop();
         if(py)for(const e of B.elecYear.filter(e=>e.year===py&&e.to!=='total'))B.elecYear.push({...e,id:uid(),year:elY}); // Pumpen vom Vorjahr übernehmen
         else{B.elecYear.push({id:uid(),year:elY,name:'WWB-Pumpe',to:'ww'});for(const pp of parties)B.elecYear.push({id:uid(),year:elY,name:'Heizkreispumpe '+(pp.name||'Partei'),to:pp.id});}}
       h+=`<details class="det" id="wsh" ${shOpen?'open':''} style="margin-top:14px"><summary>⚡ Heizungsstrom pro Jahr</summary>
@@ -1205,7 +1214,11 @@ function woodDialog(addNew){
         ${fld('Strompreis € / kWh',`<input type="text" inputmode="decimal" data-sp value="${v(EC.price)}" placeholder="z. B. 0,32 – Arbeitspreis" style="margin-top:4px">`)}
         <div class="chips" style="margin-top:10px">${ys.map(y=>`<button class="chip sm ${y===elY?'on':''}" data-ey="${y}" type="button">${y}</button>`).join('')}<button class="chip sm" data-ey="${+ys[0]+1}" type="button">+ ${+ys[0]+1}</button></div>`;
       const list=B.elecYear.filter(e=>e.year===elY),tot=list.find(e=>e.to==='total');
-      if(tot){const ti=B.elecYear.indexOf(tot);h+=fld('Gesamtverbrauch Heizung im Jahr (Shelly) in kWh',`<input type="text" inputmode="decimal" data-ek="${ti}" value="${v(tot.kwh)}" placeholder="z. B. 1200" style="margin-top:4px">`);}
+      if(tot){const ti=B.elecYear.indexOf(tot),sy=shellyYear(elY);
+        h+=fld('Gesamtverbrauch Heizung im Jahr (Shelly) in kWh',`<input type="text" inputmode="decimal" data-ek="${ti}" value="${tot.auto?'':v(tot.kwh)}" placeholder="${tot.auto?'kommt vom Shelly':'z. B. 1200'}" ${tot.auto?'disabled':''} style="margin-top:4px">`);
+        h+=`<label class="chk" style="margin-top:6px"><input type="checkbox" data-eauto="${ti}" ${tot.auto?'checked':''} style="width:auto"> automatisch vom Shelly</label>`;
+        if(tot.auto)h+=`<div class="mut" style="font-size:13px;margin-top:4px">${sy.days?`Gemessen ${fmt(sy.measured,0)} kWh an ${sy.days} Tagen${sy.est>0.5?` → hochgerechnet aufs Jahr <b>${fmt(sy.kwh,0)} kWh</b>`:''}`:'Noch keine Werte vom Shelly für '+elY+'.'}</div>
+          <details class="det" id="wpush" ${pushOpen?'open':''} style="margin-top:6px"><summary>Shelly einrichten</summary><div id="pushbox" class="mut" style="font-size:13px">⏳ lade …</div></details>`;}
       h+=`<div style="font-size:14px;margin-top:12px"><b>Davon herausrechnen</b> <span class="mut" style="font-size:12px">(steckt im Gesamtwert, wird extra verteilt)</span></div>`;
       list.filter(e=>e.to!=='total').forEach(e=>{
         const i=B.elecYear.indexOf(e),calc=typeof e.w==='number'&&typeof e.h==='number';
@@ -1243,6 +1256,20 @@ function woodDialog(addNew){
       const i=+e.dataset[k],calc=typeof x.w==='number'&&typeof x.h==='number',ki=$(`[data-ek="${i}"]`);
       if(ki){ki.disabled=calc;if(calc){ki.value='';ki.placeholder='wird berechnet';}else{ki.placeholder='z. B. 450';ki.value=typeof x.kwh==='number'?String(x.kwh).replace('.',','):'';}}
       if($('#eres'+i))$('#eres'+i).innerHTML=calc?'= <b>'+fmt(elecKwh(x),0)+' kWh</b>':'';rest();};
+    document.querySelectorAll('[data-eauto]').forEach(e=>e.onchange=()=>{const x=ex(e,'eauto');if(e.checked){x.auto=true;delete x.kwh;pushOpen=!shellyYear(x.year).days;}else delete x.auto;draw();});
+    if($('#wpush')){$('#wpush').ontoggle=e=>{pushOpen=e.target.open;};
+      const box=$('#pushbox'),show=async(renew)=>{
+        try{const r=await fetch('api/shelly-key',{method:renew?'POST':'GET',cache:'no-store'});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
+          const script=`// Zähler-App: Gesamtverbrauch der Heizung stündlich senden\nlet URL = "${j.url}";\nfunction send() {\n  let st = Shelly.getComponentStatus("switch", 0);\n  if (!st || !st.aenergy) return;\n  Shelly.call("HTTP.POST", { url: URL, content_type: "application/json", timeout: 30,\n    body: JSON.stringify({ wh: st.aenergy.total, dev: Shelly.getDeviceInfo().id }) },\n    function (res, err) { if (err !== 0 || !res || res.code !== 200) print("Senden fehlgeschlagen", err); });\n}\nTimer.set(60 * 60 * 1000, true, send);\nsend();`;
+          box.innerHTML=`<ol style="padding-left:18px;margin:6px 0"><li>Shelly-Weboberfläche öffnen (IP im Browser, im Netz des Shelly) oder Shelly-App → Gerät → <b>Scripts</b></li><li><b>Create script</b>, Name z. B. „Zaehler“, den Text unten einfügen, speichern</li><li><b>Start</b> drücken und „Run on startup“ einschalten</li></ol>
+            <textarea id="pscript" readonly style="width:100%;height:170px;font:12px ui-monospace,monospace;margin-top:4px">${esc(script)}</textarea>
+            <div class="row2" style="margin-top:6px"><button class="btn sm" id="pcopy" type="button">Skript kopieren</button><button class="btn sm danger" id="pnew" type="button">Neuer Schlüssel</button></div>
+            <div style="margin-top:6px">${j.last?'Zuletzt empfangen: '+new Date(j.last).toLocaleString('de-DE'):'Noch nichts empfangen.'}</div>
+            <div style="font-size:12px;margin-top:4px">Der Schlüssel im Skript erlaubt nur das Abliefern des Stromwerts. „Neuer Schlüssel“ macht das alte Skript ungültig.</div>`;
+          $('#pcopy').onclick=async()=>{try{await navigator.clipboard.writeText(script);$('#pcopy').textContent='✓ kopiert';}catch(e){$('#pscript').select();}};
+          $('#pnew').onclick=()=>{if(confirm('Neuen Schlüssel erzeugen? Das Skript auf dem Shelly muss danach ersetzt werden.'))show(true);};
+        }catch(e){box.textContent='Nur mit dem Server auf dem NAS möglich ('+e.message+').';}};
+      show(false);}
     const rest=()=>{const el=$('#erest');if(!el)return;const ey=B.elecYear.filter(e=>e.year===elY),t=ey.filter(e=>e.to==='total').reduce((a,e)=>a+elecKwh(e),0),d=ey.filter(e=>e.to!=='total'&&e.to!=='all').reduce((a,e)=>a+elecKwh(e),0);
       el.innerHTML=t>0?(d>t?`<span class="warn">⚠ Herausgerechnet (${fmt(d,0)} kWh) ist mehr als der Gesamtwert – Angaben prüfen</span>`:`Bleibt für den Wärmepreis: <b>${fmt(t-d,0)} kWh</b> <span class="mut">(${fmt(t,0)} − ${fmt(d,0)})</span>`):'<span class="mut">Gesamtwert eintragen</span>';};
     rest();
@@ -1264,7 +1291,7 @@ function woodDialog(addNew){
     if($('#fadd'))$('#fadd').onclick=()=>{B.fuel=B.fuel||[];const d=today();B.fuel.push({id:uid(),date:d,year:d.slice(0,4)});draw();};
     $('#wcancel').onclick=closeLayer;
     $('#wsave').onclick=async()=>{
-      const nb=Object.assign({parties:[]},billing||{},{fuel:B.fuel,elecYear:B.elecYear.filter(e=>elecKwh(e)>0)});
+      const nb=Object.assign({parties:[]},billing||{},{fuel:B.fuel,elecYear:B.elecYear.filter(e=>e.auto||elecKwh(e)>0||(e.name||'').trim())});
       if(B.heat&&B.heat.main)nb.heat=B.heat;else delete nb.heat;
       billing=nb;await kvSet('billing',billing);pushRemote({billing});closeLayer();selCat='Holz';render();
     };
