@@ -649,7 +649,8 @@ async function pushJob(file, o, label, cropped) {
 const hasReading = (d, meterId, date) => d.readings.some(r => r.meterId === meterId && Math.abs(Date.parse(r.date) - Date.parse(date)) <= 864e5);
 async function cropAround(img, box, outFile) {
   const { w: W, h: H } = await imSize(img);
-  const side = Math.round(Math.min(Math.max(box.w * 6, 600), Math.min(W, H)));
+  // lange Seite der Nummer zählt (steht oft hochkant); mindestens die halbe Fotobreite, damit die Anzeige mit drauf ist
+  const side = Math.round(Math.min(Math.max(Math.max(box.w, box.h) * 6, Math.min(W, H) * 0.5, 600), Math.min(W, H)));
   const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
   const x0 = Math.round(Math.max(0, Math.min(W - side, cx - side / 2))), y0 = Math.round(Math.max(0, Math.min(H - side, cy - side / 2)));
   await run(IM, [img, '-crop', `${side}x${side}+${x0}+${y0}`, '+repage', '-resize', '1280x1280', '-quality', '90', outFile], 60000);
@@ -981,6 +982,29 @@ async function remindTick() {
   } catch (e) { console.warn('Erinnerung fehlgeschlagen:', e.message); }
 }
 const canAdmin = req => !AUTH_ON || !!(req.user && req.user.admin);
+// Ganzes Foto zu einem Auftrag (Prüfliste zeigt sonst nur den Ausschnitt): aus Immich bzw. dem Foto-Ordner neu laden
+async function jobFullImage(j) {
+  const tmps = [];
+  try {
+    let file = null;
+    if (j.immichId && IMMICH_ON) {
+      let buf = null;
+      try { buf = await immichApi('GET', `/assets/${j.immichId}/thumbnail?size=preview`, null, true); } catch (e) { if (e.status !== 401 && e.status !== 403) throw e; }
+      if (buf) return 'data:image/jpeg;base64,' + buf.toString('base64');
+      file = path.join(os.tmpdir(), 'zs-full-' + crypto.randomBytes(6).toString('hex')); tmps.push(file);
+      await fsp.writeFile(file, await immichApi('GET', `/assets/${j.immichId}/original`, null, true));
+    } else if (PHOTO_DIR && j.source && !String(j.source).startsWith('immich:')) {
+      const base = path.resolve(PHOTO_DIR), f = path.resolve(base, String(j.source));
+      if (!f.startsWith(base + path.sep)) return null;
+      file = f;
+    }
+    if (!file) return null;
+    if (!IM) return null;
+    const out = path.join(os.tmpdir(), 'zs-full-' + crypto.randomBytes(6).toString('hex') + '.jpg'); tmps.push(out);
+    await run(IM, [file + '[0]', '-auto-orient', '-resize', '1600x1600>', '-quality', '82', out], 120000);
+    return 'data:image/jpeg;base64,' + (await fsp.readFile(out)).toString('base64');
+  } finally { for (const t of tmps) fsp.unlink(t).catch(() => {}); }
+}
 const jobInfo = j => ({ id: j.id, date: j.date, status: j.status, created: j.created, engine: j.engine, error: j.error, count: Array.isArray(j.readings) ? j.readings.length : 0 });
 
 /* ------------------------------------------------------------------ Anmeldung */
@@ -1243,11 +1267,18 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/jobs' && req.method === 'GET') {
       return send(res, 200, { jobs: jobs.map(jobInfo) });
     }
+    const jf = url.pathname.match(/^\/api\/jobs\/([\w-]+)\/foto$/);
+    if (jf && req.method === 'GET') {
+      const j = jobs.find(x => x.id === jf[1]);
+      if (!j) return send(res, 404, { error: 'Auftrag nicht gefunden' });
+      const image = await jobFullImage(j);
+      return image ? send(res, 200, { image }) : send(res, 404, { error: 'Ganzes Foto nicht verfügbar' });
+    }
     const jm = url.pathname.match(/^\/api\/jobs\/([\w-]+)(\/retry)?$/);
     if (jm) {
       const j = jobs.find(x => x.id === jm[1]);
       if (!j) return send(res, 404, { error: 'Auftrag nicht gefunden' });
-      if (req.method === 'GET' && !jm[2]) return send(res, 200, { ...jobInfo(j), image: j.image, readings: j.readings || [] });
+      if (req.method === 'GET' && !jm[2]) return send(res, 200, { ...jobInfo(j), image: j.image, readings: j.readings || [], meter: j.onlyMeter || null, hasFull: !!(j.immichId || (PHOTO_DIR && j.source && !String(j.source).startsWith('immich:'))) });
       if (req.method === 'DELETE' && !jm[2]) { jobs = jobs.filter(x => x !== j); await saveJobs(); return send(res, 200, { ok: true }); }
       if (req.method === 'POST' && jm[2]) { j.status = 'pending'; j.error = null; await saveJobs(); runWorker(); return send(res, 200, { ok: true }); }
     }
