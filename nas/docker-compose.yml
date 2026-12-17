@@ -90,6 +90,8 @@ services:
       # Gefundene Zählerfotos in Immich in dieses Album legen ("" = kein Album) und aus der Zeitleiste ins Archiv verschieben ("0" = nicht archivieren)
       IMMICH_ALBUM: "Zähler"
       IMMICH_ARCHIVE: "1"
+      # Zusätzlich Fotos, die nach Zähler aussehen (Bildsuche von Immich), mit der eigenen Texterkennung prüfen; je Begriff höchstens so viele Fotos ("0" = aus)
+      IMMICH_SMART_MAX: "300"
       # Tägliche Sicherung (die letzten 30 Tage bleiben erhalten)
       BACKUP_DIR: "/backup"
       # Erinnerung aufs Handy, wenn am 1. und 5. des Monats noch keine Zählerstände erfasst sind (kostenlos über die App "ntfy").
