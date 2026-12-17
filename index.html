@@ -68,6 +68,11 @@ input[type=text],input[type=password],input[type=date],input[type=number],select
 .lb img{max-width:100%;max-height:100%}
 svg text{fill:var(--mut);font-size:11px}
 svg text.val{fill:var(--txt);font-weight:600}
+.chartw{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 -2px}
+.chartw svg{display:block}
+svg.chart text{font-size:12px}
+svg.chart text.mon{fill:var(--txt);font-size:13px}
+svg.chart text.yr{fill:var(--mut);font-size:12px;font-weight:600}
 .prog{font-size:13px;color:var(--mut);margin-bottom:6px}
 @media(max-width:520px){.hm{display:none}}
 .chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;margin-bottom:10px;-webkit-overflow-scrolling:touch}
@@ -292,24 +297,34 @@ async function render(){
   }
   h+='<div class="mut" style="font-size:13px;margin-top:8px">Zeile antippen zum Bearbeiten · ❓ = unsicher abgelesen · ⚠ = Stand niedriger als zuvor (Zählerwechsel? Dann beim Eintrag „Zähler getauscht“ ankreuzen).</div></div>';
   main.innerHTML=h;bind();
+  document.querySelectorAll('.chartw').forEach(d=>{d.scrollLeft=d.scrollWidth;});
   document.querySelectorAll('img.thumb').forEach(async im=>{const p=await getPhoto(im.dataset.p);if(p)im.src=p;else im.remove();});
 }
 
+let chartAvail=0,chartRT=0;
+/* Handy gedreht oder Fenster geändert: Diagramme neu zeichnen (Schrift bleibt gleich groß) */
+window.addEventListener('resize',()=>{clearTimeout(chartRT);chartRT=setTimeout(()=>{const m=document.getElementById('main');if(!chartAvail||!m)return;const a=Math.max(260,m.clientWidth-56);if(Math.abs(a-chartAvail)>40&&document.querySelector('.chartw')&&!document.querySelector('dialog[open]'))render();},300);});
 function stackChart(cm,mon,months){
   const vals=months.map(ym=>cm.reduce((a,m)=>a+(mon[m.id][ym]?mon[m.id][ym].v:0),0));
   const max=Math.max(...vals,0);
   if(!(max>0))return '<div class="mut" style="margin:6px 0">Noch keine Verbrauchswerte – es werden mindestens zwei Ablesungen benötigt.</div>';
-  const n=months.length,W=600,H=230,L=6,R=6,T=22,B=34,bw=(W-L-R)/n;
-  let svg=`<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Verbrauch pro Monat">`;
+  /* In echten Bildpunkten zeichnen, damit die Schrift nicht mit dem Diagramm schrumpft. Viele Monate -> seitlich wischen. */
+  const mainEl=document.getElementById('main');
+  const avail=Math.max(260,(mainEl?mainEl.clientWidth:window.innerWidth)-56);chartAvail=avail;
+  const n=months.length,minBw=46,W=Math.max(avail,n*minBw),H=250,L=2,R=2,T=26,B=42,bw=(W-L-R)/n;
+  let svg=`<svg class="chart" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Verbrauch pro Monat">`;
   months.forEach((ym,i)=>{
-    let y=H-B;const x0=L+i*bw+bw*.14,w=bw*.72;
+    let y=H-B;const x0=L+i*bw+bw*.14,w=bw*.72,cx=x0+w/2;
     cm.forEach(m=>{const o=mon[m.id][ym];if(!o)return;const bh=(H-T-B)*o.v/max;y-=bh;
-      svg+=`<rect x="${x0}" y="${y}" width="${w}" height="${Math.max(bh,.5)}" fill="${colorOf(m)}" ${o.days<dim(ym)*0.97?'opacity=".55"':''}><title>${esc(m.name)} ${ym}: ${fmtV(o.v)} ${esc(m.unit)}</title></rect>`;});
+      svg+=`<rect x="${x0}" y="${y}" width="${w}" height="${Math.max(bh,.5)}" rx="2" fill="${colorOf(m)}" ${o.days<dim(ym)*0.97?'opacity=".55"':''}><title>${esc(m.name)} ${ym}: ${fmtV(o.v)} ${esc(m.unit)}</title></rect>`;});
     const [yy,mm]=ym.split('-');
-    if(vals[i]>0)svg+=`<text class="val" x="${x0+w/2}" y="${y-4}" text-anchor="middle">${fmtV(vals[i])}</text>`;
-    svg+=`<text x="${x0+w/2}" y="${H-B+14}" text-anchor="middle">${n>14?mm+'/'+yy.slice(2):MONTHN[+mm-1]}</text>`;
+    if(vals[i]>0)svg+=`<text class="val" x="${cx}" y="${y-5}" text-anchor="middle">${fmtV(vals[i])}</text>`;
+    svg+=`<text class="mon" x="${cx}" y="${H-B+17}" text-anchor="middle">${MONTHN[+mm-1]}</text>`;
+    if(i===0||i===n-1||mm==='01')svg+=`<text class="yr" x="${cx}" y="${H-B+34}" text-anchor="middle">${yy}</text>`;
+    if(i>0&&mm==='01')svg+=`<line x1="${L+i*bw}" x2="${L+i*bw}" y1="${T-6}" y2="${H-4}" stroke="var(--line)" stroke-dasharray="3 3"/>`;
   });
   svg+=`<line x1="${L}" x2="${W-R}" y1="${H-B}" y2="${H-B}" stroke="var(--line)"/></svg>`;
+  svg=`<div class="chartw">${svg}</div>`+(W>avail+1?'<div class="mut" style="font-size:12px">↔ seitlich wischen für ältere Monate</div>':'');
   const leg=cm.length>1?'<div class="legend">'+cm.map(m=>`<span><i style="background:${colorOf(m)}"></i>${esc(shortN(m))}</span>`).join('')+'</div>':'';
   return svg+leg+'<div class="mut" style="font-size:12px">Einheit: '+[...new Set(cm.map(m=>m.unit))].join(' / ')+' · blasse Balken = Monat nur teilweise erfasst</div>';
 }
