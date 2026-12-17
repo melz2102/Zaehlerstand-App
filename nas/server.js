@@ -105,6 +105,11 @@ function cleanBilling(b) {
     srm: typeof f.srm === 'number' && f.srm >= 0 && f.srm < 1e5 ? f.srm : undefined, cost: money(f.cost), note: txt(f.note, 80),
     wood: ['buche', 'fichte'].includes(f.wood) ? f.wood : undefined, // Holzart (leer = gemischt)
   }));
+  // Heizungsstrom je Jahr und Verbraucher (selbst angegeben oder aus Leistung × Laufzeit berechnet)
+  if (Array.isArray(b.elecYear)) out.elecYear = b.elecYear.slice(0, 200).filter(e => e && isId(e.id) && /^\d{4}$/.test(String(e.year))).map(e => {
+    const n = (v, hi) => (typeof v === 'number' && isFinite(v) && v >= 0 && v <= hi ? v : undefined);
+    return { id: e.id, year: String(e.year), name: txt(e.name, 60), kwh: n(e.kwh, 1e6), to: isId(e.to) ? e.to : 'all', w: n(e.w, 1e5), h: n(e.h, 24), days: n(e.days, 366) };
+  });
   return out;
 }
 async function applySync(p) {
