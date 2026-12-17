@@ -246,7 +246,7 @@ async function render(){
   h+='<div class="chips">'+['alle',...ys].map(y=>`<button class="chip ${y===selYear?'on':''}" data-y="${y}">${y==='alle'?'Alle Jahre':y}</button>`).join('')+'</div>';
   h+='<div class="chips cats">'+present.map(c=>`<button class="chip ${c===selCat?'on':''}" data-c="${c}">${CATICON[c]||''} ${c}</button>`).join('')+`<button class="chip ${selCat==='Abrechnung'?'on':''}" data-c="Abrechnung">🧾 Abrechnung</button><button class="chip ${selCat==='Holz'?'on':''}" data-c="Holz">🪵 Holz</button>`+'</div>';
   if(selCat==='Einstellungen'){main.innerHTML=settingsView();bindSettings();return;}
-  if(selCat==='Holz'){main.innerHTML=h+woodView(selYear,ys);bind();if($('#shread'))shellyPanel();document.querySelectorAll('[data-wedit]').forEach(e=>e.onclick=()=>woodDialog(e.dataset.wedit==='neu'));return;}
+  if(selCat==='Holz'){main.innerHTML=h+woodView(selYear,ys);bind();document.querySelectorAll('.chartw').forEach(d=>{d.scrollLeft=d.scrollWidth;});if($('#shread'))shellyPanel();document.querySelectorAll('[data-wedit]').forEach(e=>e.onclick=()=>woodDialog(e.dataset.wedit==='neu'));return;}
   if(selCat==='Abrechnung'){main.innerHTML=h+billingView(selYear,ys);bind();if($('#bedit'))$('#bedit').onclick=()=>billingDialog();document.querySelectorAll('[data-party]').forEach(e=>e.onclick=()=>{selParty=selParty===e.dataset.party?null:e.dataset.party;render();});return;}
   if(catMeters.length>1)h+='<div class="chips">'+[`<button class="chip sm ${!selOne?'on':''}" data-m="">Alle ${esc(selCat)}</button>`,...catMeters.map(m=>`<button class="chip sm ${selOne===m.id?'on':''}" data-m="${m.id}" style="${selOne===m.id?'':'border-color:'+colorOf(m)}">${esc(shortN(m))}</button>`)].join('')+'</div>';
   /* Kennzahlen */
@@ -1214,6 +1214,46 @@ async function shellyPanel(){
     catch(e){b.textContent='⚠ '+e.message;}finally{b.disabled=false;}
   };
 }
+/* Holz: Verbrauch aus der Wärme zurückrechnen (Wärme ÷ (Nutzungsgrad × kWh je SRM)), Hochrechnung, Vorrat, Kaufbedarf */
+function woodForecast(year){
+  const H=billing&&billing.heat;if(!H||!H.main||!meterById(H.main))return null;
+  year=String(year);const fuel=(billing.fuel||[]);
+  const G=monthly(H.main),ms=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`);
+  // Energie je SRM: Mischung der Einkäufe dieses Jahres (sonst aller Einkäufe, sonst „gemischt“)
+  const mixOf=list=>{const t=list.reduce((a,f)=>a+(f.srm||0),0);return t>0?list.reduce((a,f)=>a+(f.srm||0)*kwhSrm(H,woodOf(f)),0)/t:null;};
+  const kwh=mixOf(fuel.filter(f=>fuelYear(f)===year))||mixOf(fuel)||kwhSrm(H,'mix');
+  // Nutzungsgrad: aus dem Vorjahr (wenn plausibel), sonst 75 %
+  let eta=0.75,etaSrc='angenommen';
+  for(let y=+year-1;y>=+year-3;y--){const hp=heatPrice(y);if(hp&&hp.eta!=null&&hp.eta>=0.5&&hp.eta<=0.95&&!hp.est){eta=hp.eta;etaSrc='aus '+y;break;}}
+  const per=kwh*eta; // nutzbare kWh je SRM
+  const monthsSrm=ms.map(ym=>G[ym]?{ym,srm:G[ym].v/per,part:G[ym].days<dim(ym)*0.97}:null);
+  const used=monthsSrm.reduce((a,m)=>a+(m?m.srm:0),0);
+  const hp=heatPrice(year),heatYear=hp?hp.heat:0,need=heatYear/per;
+  const bought=fuel.filter(f=>fuelYear(f)===year).reduce((a,f)=>a+(f.srm||0),0);
+  const lastY=String(+year-1),hpL=heatPrice(lastY),heatNext=hpL&&hpL.measured>0&&!hpL.est?Math.max(hpL.heat,heatYear):heatYear;
+  const stockNext=fuel.filter(f=>fuelYear(f)===String(+year+1)).reduce((a,f)=>a+(f.srm||0),0),needNext=heatNext/per;
+  const lp=fuel.filter(f=>f.palSrm).sort((a,b)=>(b.date||'').localeCompare(a.date||''))[0];
+  const lastPrice=(()=>{const l=fuel.filter(f=>f.srm>0&&f.cost>0).sort((a,b)=>(b.date||'').localeCompare(a.date||''))[0];return l?l.cost/l.srm:null;})();
+  return {year,kwh,eta,etaSrc,per,monthsSrm,used,need,bought,est:hp?hp.est:12,stockNext,needNext,palSrm:lp?lp.palSrm:null,palPrice:lp?lp.palPrice:null,lastPrice};
+}
+function woodForecastView(year){
+  const f=woodForecast(year);if(!f||!f.monthsSrm.some(Boolean))return '';
+  const pal=srm=>f.palSrm?` ≈ ${fmt(Math.ceil(srm/f.palSrm),0)} Paletten`:'',cost=srm=>f.lastPrice?` ≈ ${fmt(Math.round(srm*f.lastPrice/10)*10,0)} €`:'';
+  const row=(l,v,sm='')=>`<tr><td>${l}</td><td>${v}${sm?`<small>${sm}</small>`:''}</td></tr>`;
+  let h=`<div class="panel"><h2>📈 Holz: Verbrauch und Hochrechnung ${esc(f.year)}</h2><div class="tw"><table class="bo"><tbody>`;
+  h+=row('Verbrannt bisher',`<b>~${fmt(f.used,1)} SRM</b>`,`aus der gemessenen Wärme`);
+  h+=row('Bedarf ganzes Jahr',`~${fmt(f.need,1)} SRM`,f.est>0.5?`hochgerechnet, ${fmt(f.est,1)} Monate geschätzt`:'gemessen');
+  if(f.bought>0){const d=f.bought-f.need;
+    h+=row('Gekauft für '+f.year,`${fmt(f.bought,1)} SRM`);
+    h+=row('Ergebnis',d>=0?`<span style="color:var(--ok,#2e7d32)"><b>reicht</b></span>`:`<span class="warn"><b>fehlen ~${fmt(-d,1)} SRM</b></span>`,d>=0?`Rest ~${fmt(d,1)} SRM am Jahresende`:pal(-d)+cost(-d));}
+  h+=row(`Bedarf ${+f.year+1}`,`~${fmt(f.needNext,1)} SRM`,f.stockNext>0?`Vorrat ${fmt(f.stockNext,1)} SRM → noch kaufen ~${fmt(Math.max(0,f.needNext-f.stockNext),1)} SRM${pal(Math.max(0,f.needNext-f.stockNext))}${cost(Math.max(0,f.needNext-f.stockNext))}`:`noch kein Vorrat eingetragen${pal(f.needNext)}${cost(f.needNext)}`);
+  h+=`</tbody></table></div>`;
+  // Diagramm: Holz je Monat
+  const mon={wood:{}};for(const m of f.monthsSrm)if(m)mon.wood[m.ym]={v:m.srm,days:m.part?1:dim(m.ym)};
+  h+=`<h3 style="margin:14px 0 4px;font-size:15px">Holz je Monat (SRM)</h3>`+stackChart([{id:'wood',name:'Holz',unit:'SRM'}],mon,Array.from({length:12},(_,i)=>`${f.year}-${String(i+1).padStart(2,'0')}`));
+  h+=`<div class="mut" style="font-size:12px;margin-top:6px">Berechnet: Wärme am Gesamtzähler ÷ (${fmt(f.kwh,0)} kWh je SRM × Nutzungsgrad ${fmt(f.eta*100,0)} % ${esc(f.etaSrc)}). Bedarf im nächsten Jahr wie dieses Jahr${f.etaSrc!=='angenommen'?'':' (Nutzungsgrad wird genauer, sobald ein ganzes Jahr mit Holz erfasst ist)'}.</div></div>`;
+  return h;
+}
 /* Reiter Holz: Wärmepreis, Jahresübersicht, Einkäufe */
 function woodView(selY,ys){
   const H=billing&&billing.heat,fuel=(billing&&billing.fuel)||[];
@@ -1243,6 +1283,7 @@ function woodView(selY,ys){
     if(hp.eta!=null){const e=hp.eta*100,ok=e>=50&&e<=95;h+=row('Nutzungsgrad',`<span class="${ok?'':'warn'}">${fmt(e,0)} %</span>`,ok?'Wärme ÷ Energie im Brennstoff (üblich 60–85 %)':e<50?'zu niedrig – Holz doppelt oder Vorrat im falschen Jahr?':'zu hoch – fehlt eine Lieferung?');}
     h+='</tbody></table></div></div>';
   }
+  h+=woodForecastView(year);
   // Shelly: Stand monatlich automatisch, sonst per Knopf
   if(localMode&&((billing&&billing.elecYear)||[]).some(e=>e.auto)){
     h+=`<div class="panel"><h2>⚡ Shelly Heizungsstrom</h2><div id="shst" class="mut" style="font-size:14px">⏳ …</div><div class="mut" style="font-size:12px;margin-top:4px">Der Stand wird am Monatsanfang automatisch gespeichert.</div><div class="row2"><button class="btn" id="shread">Stand jetzt übernehmen</button></div></div>`;
