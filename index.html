@@ -1045,12 +1045,6 @@ function billingView(selY,ys){
   h+='<div class="tw">'+billingOverview(B)+'</div>';
   const hpv=year?heatPrice(year):null;
   h+=`<div class="mut" style="font-size:12px;margin-top:8px">~ = nicht alle Monate vollständig erfasst · Kosten ohne Grundgebühren${hpv&&hpv.price!=null?` · Wärmepreis ${fmt(hpv.price,4)} €/kWh aus Brennstoffkosten${hpv.est?' (vorläufig)':''}${hpv.base?`, ${fmt(hpv.base*100,0)} % fest verteilt`:''}`:''}</div></div>`;
-  const ck=year?billingChecks(year,B):[];
-  if(ck.length){
-    const ic={ok:'✅',warn:'⚠️',info:'ℹ️'},nw=ck.filter(c=>c.l==='warn').length;
-    h+=`<div class="panel"><details class="det" ${nw?'open':''}><summary>🔎 Plausibilität ${esc(year)} ${nw?'<span class="warn">– '+nw+' Hinweis'+(nw>1?'e':'')+'</span>':'<span class="mut">– alles stimmig</span>'}</summary>`+
-      ck.sort((a,b)=>({warn:0,ok:1,info:2})[a.l]-({warn:0,ok:1,info:2})[b.l]).map(c=>`<div style="display:flex;gap:8px;font-size:14px;margin:8px 0"><span>${ic[c.l]}</span><span>${esc(c.t)}</span></div>`).join('')+'</details></div>';
-  }
   const at=year?advanceTable(year,B):'';
   h+=`<div class="panel"><h2>💶 Abschläge ${esc(year||'')}</h2>`+(at?'<div class="tw">'+at+'</div><div class="mut" style="font-size:12px;margin-top:8px">Verglichen werden die Monate, für die Zählerstände vorliegen. Hochrechnung: fehlende Monate wie im Vorjahr, sonst Durchschnitt. Vorschlag = Hochrechnung ÷ 12, aufgerundet.</div>':'<div class="mut" style="font-size:14px">Trage unter „⚙️ Parteien und Posten bearbeiten“ bei jeder Partei den monatlichen Abschlag ein (optional auch Fixkosten pro Jahr, z. B. Anteil an Grundgebühren).</div>')+'</div>';
   h+=`<div class="panel"><h2>Details</h2><div class="chips">${B.map(b=>`<button class="chip ${selParty===b.p.id?'on':''}" data-party="${b.p.id}">👤 ${esc(b.p.name||'Partei')}</button>`).join('')}</div>`;
